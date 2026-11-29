@@ -14,7 +14,7 @@ cargo install --path .
 
 ```sh
 cargo run --release --bin polyref-gui      # run directly
-scripts/bundle-macos.sh ~/Applications     # build Polyref.app (and optionally install it)
+scripts/bundle-macos.sh /Applications      # build Polyref.app (and optionally install it)
 ```
 
 - Type DOIs / ISBNs / arXiv ids in the top box and press Enter, use **Add PDFs…**,
@@ -27,6 +27,8 @@ scripts/bundle-macos.sh ~/Applications     # build Polyref.app (and optionally i
 - Details panel: links, tags, attach/open the PDF, edit any field or the citation key,
   remove, and a live BibTeX preview.
 - Entries found by Crossref search (not by the PDF itself) are tagged `to-verify`.
+- Icon: `assets/icon.png` / `assets/AppIcon.icns`, drawn by `scripts/make-icon.py`
+  (Pillow) in the classic polyamory flag palette.
 - The app and the CLI share the same library file; changes made by one are picked up
   by the other.
 

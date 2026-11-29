@@ -30,7 +30,11 @@ fn main() -> eframe::Result {
             .with_title("Polyref")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([800.0, 480.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon.png"))
+                    .expect("bundled icon is a valid PNG"),
+            ),
         ..Default::default()
     };
     eframe::run_native("Polyref", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))

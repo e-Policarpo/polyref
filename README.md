@@ -27,8 +27,10 @@ scripts/bundle-macos.sh /Applications      # build Polyref.app (and optionally i
 - Details panel: links, tags, attach/open the PDF, edit any field or the citation key,
   remove, and a live BibTeX preview.
 - Entries found by Crossref search (not by the PDF itself) are tagged `to-verify`.
-- Icon: `assets/icon.png` / `assets/AppIcon.icns`, drawn by `scripts/make-icon.py`
-  (Pillow) in the classic polyamory flag palette.
+- Icon: `assets/icon.svg` is the source (classic polyamory flag palette). Edit it in
+  [macSVG](https://github.com/dsward2/macSVG) (`open -a macSVG assets/icon.svg`), then run
+  `scripts/make-icon.sh` to regenerate `icon.png`/`AppIcon.icns` (macOS built-ins only)
+  and `scripts/bundle-macos.sh /Applications` to reinstall.
 - The app and the CLI share the same library file; changes made by one are picked up
   by the other.
 

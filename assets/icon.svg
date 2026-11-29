@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Polyref app icon. Source of truth: edit in macSVG (or any SVG editor), then run
+     scripts/make-icon.sh to regenerate assets/icon.png and assets/AppIcon.icns.
+     Canvas follows the macOS icon grid: 1024x1024, 824x824 body with a 100 px margin.
+     Palette: classic polyamory flag (blue, red, black, gold). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg-gradient" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2846FF"/>
+      <stop offset="1" stop-color="#081496"/>
+    </linearGradient>
+    <linearGradient id="cover-gradient" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#E8222C"/>
+      <stop offset="1" stop-color="#AA101A"/>
+    </linearGradient>
+    <filter id="blur-shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+    <filter id="blur-book-shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="22"/>
+    </filter>
+    <filter id="blur-highlight" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="60"/>
+    </filter>
+    <clipPath id="bg-clip">
+      <rect x="100" y="100" width="824" height="824" rx="185"/>
+    </clipPath>
+    <clipPath id="cover-clip">
+      <rect x="232" y="288" width="408" height="524" rx="20"/>
+    </clipPath>
+  </defs>
+
+  <g id="background">
+    <rect id="bg-shadow" x="100" y="112" width="824" height="824" rx="185" fill="#000" fill-opacity="0.35" filter="url(#blur-shadow)"/>
+    <rect id="bg-squircle" x="100" y="100" width="824" height="824" rx="185" fill="url(#bg-gradient)"/>
+    <ellipse id="bg-highlight" cx="512" cy="50" rx="612" ry="470" fill="#FFF" fill-opacity="0.12" filter="url(#blur-highlight)" clip-path="url(#bg-clip)"/>
+  </g>
+
+  <polygon id="book-shadow" points="252,818 650,818 808,714 390,714" fill="#000028" fill-opacity="0.6" filter="url(#blur-book-shadow)"/>
+
+  <rect id="back-cover" x="390" y="184" width="408" height="524" rx="20" fill="#780A12"/>
+
+  <g id="pages">
+    <polygon id="pages-side" points="632,302 790,198 790,694 632,798" fill="#E9E2D0"/>
+    <polygon id="pages-top" points="262,302 420,198 790,198 632,302" fill="#F8F4E8"/>
+    <g id="page-edges-side" stroke-width="1.2">
+      <line x1="638.1" y1="301.0" x2="638.1" y2="792.0" stroke="#CDC4AE"/>
+      <line x1="644.2" y1="297.0" x2="644.2" y2="788.0" stroke="#CDC4AE"/>
+      <line x1="650.2" y1="293.0" x2="650.2" y2="784.0" stroke="#BEB49C"/>
+      <line x1="656.3" y1="289.0" x2="656.3" y2="780.0" stroke="#CDC4AE"/>
+      <line x1="662.4" y1="285.0" x2="662.4" y2="776.0" stroke="#CDC4AE"/>
+      <line x1="668.5" y1="281.0" x2="668.5" y2="772.0" stroke="#BEB49C"/>
+      <line x1="674.5" y1="277.0" x2="674.5" y2="768.0" stroke="#CDC4AE"/>
+      <line x1="680.6" y1="273.0" x2="680.6" y2="764.0" stroke="#CDC4AE"/>
+      <line x1="686.7" y1="269.0" x2="686.7" y2="760.0" stroke="#BEB49C"/>
+      <line x1="692.8" y1="265.0" x2="692.8" y2="756.0" stroke="#CDC4AE"/>
+      <line x1="698.8" y1="261.0" x2="698.8" y2="752.0" stroke="#CDC4AE"/>
+      <line x1="704.9" y1="257.0" x2="704.9" y2="748.0" stroke="#BEB49C"/>
+      <line x1="711.0" y1="253.0" x2="711.0" y2="744.0" stroke="#CDC4AE"/>
+      <line x1="717.1" y1="249.0" x2="717.1" y2="740.0" stroke="#CDC4AE"/>
+      <line x1="723.2" y1="245.0" x2="723.2" y2="736.0" stroke="#BEB49C"/>
+      <line x1="729.2" y1="241.0" x2="729.2" y2="732.0" stroke="#CDC4AE"/>
+      <line x1="735.3" y1="237.0" x2="735.3" y2="728.0" stroke="#CDC4AE"/>
+      <line x1="741.4" y1="233.0" x2="741.4" y2="724.0" stroke="#BEB49C"/>
+      <line x1="747.5" y1="229.0" x2="747.5" y2="720.0" stroke="#CDC4AE"/>
+      <line x1="753.5" y1="225.0" x2="753.5" y2="716.0" stroke="#CDC4AE"/>
+      <line x1="759.6" y1="221.0" x2="759.6" y2="712.0" stroke="#BEB49C"/>
+      <line x1="765.7" y1="217.0" x2="765.7" y2="708.0" stroke="#CDC4AE"/>
+      <line x1="771.8" y1="213.0" x2="771.8" y2="704.0" stroke="#CDC4AE"/>
+      <line x1="777.8" y1="209.0" x2="777.8" y2="700.0" stroke="#BEB49C"/>
+      <line x1="783.9" y1="205.0" x2="783.9" y2="696.0" stroke="#CDC4AE"/>
+    </g>
+    <g id="page-edges-top" stroke-width="1.2">
+      <line x1="271.1" y1="298.0" x2="636.1" y2="298.0" stroke="#CDC4AE"/>
+      <line x1="277.2" y1="294.0" x2="642.2" y2="294.0" stroke="#CDC4AE"/>
+      <line x1="283.2" y1="290.0" x2="648.2" y2="290.0" stroke="#BEB49C"/>
+      <line x1="289.3" y1="286.0" x2="654.3" y2="286.0" stroke="#CDC4AE"/>
+      <line x1="295.4" y1="282.0" x2="660.4" y2="282.0" stroke="#CDC4AE"/>
+      <line x1="301.5" y1="278.0" x2="666.5" y2="278.0" stroke="#BEB49C"/>
+      <line x1="307.5" y1="274.0" x2="672.5" y2="274.0" stroke="#CDC4AE"/>
+      <line x1="313.6" y1="270.0" x2="678.6" y2="270.0" stroke="#CDC4AE"/>
+      <line x1="319.7" y1="266.0" x2="684.7" y2="266.0" stroke="#BEB49C"/>
+      <line x1="325.8" y1="262.0" x2="690.8" y2="262.0" stroke="#CDC4AE"/>
+      <line x1="331.8" y1="258.0" x2="696.8" y2="258.0" stroke="#CDC4AE"/>
+      <line x1="337.9" y1="254.0" x2="702.9" y2="254.0" stroke="#BEB49C"/>
+      <line x1="344.0" y1="250.0" x2="709.0" y2="250.0" stroke="#CDC4AE"/>
+      <line x1="350.1" y1="246.0" x2="715.1" y2="246.0" stroke="#CDC4AE"/>
+      <line x1="356.2" y1="242.0" x2="721.2" y2="242.0" stroke="#BEB49C"/>
+      <line x1="362.2" y1="238.0" x2="727.2" y2="238.0" stroke="#CDC4AE"/>
+      <line x1="368.3" y1="234.0" x2="733.3" y2="234.0" stroke="#CDC4AE"/>
+      <line x1="374.4" y1="230.0" x2="739.4" y2="230.0" stroke="#BEB49C"/>
+      <line x1="380.5" y1="226.0" x2="745.5" y2="226.0" stroke="#CDC4AE"/>
+      <line x1="386.5" y1="222.0" x2="751.5" y2="222.0" stroke="#CDC4AE"/>
+      <line x1="392.6" y1="218.0" x2="757.6" y2="218.0" stroke="#BEB49C"/>
+      <line x1="398.7" y1="214.0" x2="763.7" y2="214.0" stroke="#CDC4AE"/>
+      <line x1="404.8" y1="210.0" x2="769.8" y2="210.0" stroke="#CDC4AE"/>
+      <line x1="410.8" y1="206.0" x2="775.8" y2="206.0" stroke="#BEB49C"/>
+      <line x1="416.9" y1="202.0" x2="781.9" y2="202.0" stroke="#CDC4AE"/>
+    </g>
+  </g>
+
+  <polygon id="ribbon" points="711.9,734.8 741.9,734.8 741.9,836.8 726.9,818.8 711.9,836.8" fill="#C48C0A"/>
+
+  <g id="front-cover">
+    <rect id="cover" x="232" y="288" width="408" height="524" rx="20" fill="url(#cover-gradient)"/>
+    <g id="spine" clip-path="url(#cover-clip)">
+      <rect x="232" y="288" width="62" height="524" fill="#16141A"/>
+      <rect x="232" y="346" width="62" height="6" fill="#FAC81E"/>
+      <rect x="232" y="362" width="62" height="6" fill="#FAC81E"/>
+      <rect x="232" y="730" width="62" height="6" fill="#FAC81E"/>
+      <rect x="232" y="746" width="62" height="6" fill="#FAC81E"/>
+      <line x1="294" y1="288" x2="294" y2="812" stroke="#000" stroke-width="3"/>
+    </g>
+    <line id="cover-highlight" x1="300" y1="291" x2="620" y2="291" stroke="#FF7878" stroke-width="2"/>
+    <rect id="cover-frame" x="316" y="310" width="302" height="480" rx="10" fill="none" stroke="#FAC81E" stroke-width="4"/>
+  </g>
+
+  <g id="emblem">
+    <circle id="medallion" cx="467" cy="540" r="112" fill="#FAC81E"/>
+    <circle id="medallion-inner" cx="467" cy="540" r="100" fill="#AA101A"/>
+    <text id="pi" x="467" y="610" font-family="Times New Roman, Times, serif" font-weight="bold" font-size="200" text-anchor="middle" fill="#FAC81E">π</text>
+  </g>
+</svg>

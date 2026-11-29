@@ -10,9 +10,12 @@ clap = { version = "4.6.10", features = ["derive"] }
 deunicode = "1.6.2"
 dialoguer = "0.12.0"
 dirs = "7.0.0"
+eframe = "0.37.0"
+egui_extras = "0.37.0"
 pdf-extract = "0.12.1"
 regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "rustls", "query"] }
+rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 

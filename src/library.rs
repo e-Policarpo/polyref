@@ -13,6 +13,13 @@ pub struct Library {
     pub entries: Vec<Entry>,
     #[serde(skip)]
     path: PathBuf,
+    /// File modification time when we last read or wrote it.
+    #[serde(skip)]
+    mtime: Option<std::time::SystemTime>,
+}
+
+fn mtime_of(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 /// `--library` flag, then `$POLYREF_LIBRARY`, then the platform data dir
@@ -31,7 +38,7 @@ pub fn default_path() -> PathBuf {
 impl Library {
     pub fn open(path: &Path) -> Result<Self> {
         if !path.exists() {
-            return Ok(Self { version: FORMAT_VERSION, entries: vec![], path: path.into() });
+            return Ok(Self { version: FORMAT_VERSION, entries: vec![], path: path.into(), mtime: None });
         }
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading library {}", path.display()))?;
@@ -41,17 +48,53 @@ impl Library {
             bail!("library was written by a newer polyref (format {})", lib.version);
         }
         lib.path = path.into();
+        lib.mtime = mtime_of(path);
         Ok(lib)
     }
 
     /// Write atomically (temp file + rename) so a crash never leaves a half-written library.
-    pub fn save(&self) -> Result<()> {
+    pub fn save(&mut self) -> Result<()> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = self.path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_string_pretty(self)? + "\n")?;
         std::fs::rename(&tmp, &self.path)?;
+        self.mtime = mtime_of(&self.path);
+        Ok(())
+    }
+
+    /// True if another process (e.g. the CLI) wrote the file since we last read/wrote it.
+    pub fn changed_on_disk(&self) -> bool {
+        mtime_of(&self.path) != self.mtime
+    }
+
+    pub fn reload(&mut self) -> Result<()> {
+        *self = Self::open(&self.path.clone())?;
+        Ok(())
+    }
+
+    /// Every tag with its entry count.
+    pub fn all_tags(&self) -> std::collections::BTreeMap<String, usize> {
+        let mut m = std::collections::BTreeMap::new();
+        for e in &self.entries {
+            for t in &e.tags {
+                *m.entry(t.clone()).or_insert(0) += 1;
+            }
+        }
+        m
+    }
+
+    /// Replace the entry stored under `old_key` (the new one may have a different key).
+    pub fn replace(&mut self, old_key: &str, new: Entry) -> Result<()> {
+        if new.key.trim().is_empty() {
+            bail!("citation key cannot be empty");
+        }
+        if new.key != old_key && self.get(&new.key).is_some() {
+            bail!("key {:?} already exists", new.key);
+        }
+        let slot = self.get_mut(old_key).with_context(|| format!("no entry {old_key:?}"))?;
+        *slot = new;
         Ok(())
     }
 

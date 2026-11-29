@@ -8,6 +8,7 @@ use reqwest::header::ACCEPT;
 use serde_json::Value;
 use std::time::Duration;
 
+#[derive(Clone)]
 pub struct Fetcher {
     client: Client,
 }

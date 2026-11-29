@@ -1,18 +1,11 @@
 //! Polyref — a small reference manager that turns DOIs, ISBNs, arXiv ids and
 //! PDFs into a library and exports BibTeX for any selection of it.
 
-mod entry;
-mod fetch;
-mod ident;
-mod library;
-mod metadata;
-mod pdf;
-
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use entry::Entry;
-use ident::Identifier;
-use library::Library;
+use polyref::entry::Entry;
+use polyref::library::{self, Library};
+use polyref::{fetch, resolve};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -197,8 +190,8 @@ fn run() -> Result<()> {
         Command::Identify { pdfs } => {
             let fetcher = fetch::Fetcher::new()?;
             for p in &pdfs {
-                match resolve_pdf(&fetcher, p) {
-                    Ok(id) => println!("{}\t{id}", p.display()),
+                match resolve::resolve_pdf(&fetcher, p) {
+                    Ok(m) => println!("{}\t{}", p.display(), m.note),
                     Err(e) => println!("{}\tnot identified: {e:#}", p.display()),
                 }
             }
@@ -213,21 +206,12 @@ fn add(lib: &mut Library, inputs: &[String], tags: &[String], key: Option<String
     let mut failures = 0;
 
     for input in inputs {
-        let result = (|| -> Result<Entry> {
-            let id = ident::detect(input)?;
-            let (id, file) = match id {
-                Identifier::Pdf(p) => (resolve_pdf(&fetcher, &p)?, Some(p.canonicalize()?)),
-                other => (other, None),
-            };
-            let mut e = match &id {
-                Identifier::Doi(d) => fetcher.doi(d)?,
-                Identifier::Arxiv(a) => fetcher.arxiv(a)?,
-                Identifier::Isbn(i) => fetcher.isbn(i)?,
-                Identifier::Pdf(_) => unreachable!(),
-            };
-            e.file = file;
-            Ok(e)
-        })();
+        let result = resolve::fetch_input(&fetcher, input).map(|r| {
+            if let Some(note) = &r.note {
+                eprintln!("  {input} → {note}");
+            }
+            r.entry
+        });
 
         match result {
             Ok(mut e) => {
@@ -254,23 +238,6 @@ fn add(lib: &mut Library, inputs: &[String], tags: &[String], key: Option<String
         bail!("{failures} of {} inputs failed", inputs.len());
     }
     Ok(())
-}
-
-/// Identifier for a PDF: embedded metadata/text first, then a verified Crossref search.
-fn resolve_pdf(fetcher: &fetch::Fetcher, path: &std::path::Path) -> Result<Identifier> {
-    let info = pdf::inspect(path)?;
-    let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
-    if let Some(id) = info.id {
-        eprintln!("  {name} → {id} (from {})", info.source);
-        return Ok(id);
-    }
-    for hint in &info.search_hints {
-        if let Some(doi) = fetcher.search(hint)? {
-            eprintln!("  {name} → DOI {doi} (Crossref search for {hint:?}; please verify)");
-            return Ok(Identifier::Doi(doi));
-        }
-    }
-    bail!("no DOI or arXiv id found and no confident search match; add it by identifier, then `polyref attach <key> <pdf>`")
 }
 
 fn select_entries<'a>(lib: &'a Library, s: &Selection) -> Result<Vec<&'a Entry>> {

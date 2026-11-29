@@ -1,6 +1,7 @@
 # Polyref
 
-A small command-line reference manager written in Rust. Give it DOIs, ISBNs,
+A small reference manager written in Rust, with a command-line tool (`polyref`)
+and a desktop app (`polyref-gui`). Give it DOIs, ISBNs,
 arXiv ids or PDFs; it keeps a library and writes BibTeX for whichever entries you select.
 
 ## Install
@@ -9,7 +10,27 @@ arXiv ids or PDFs; it keeps a library and writes BibTeX for whichever entries yo
 cargo install --path .
 ```
 
-## Usage
+## Desktop app
+
+```sh
+cargo run --release --bin polyref-gui      # run directly
+scripts/bundle-macos.sh ~/Applications     # build Polyref.app (and optionally install it)
+```
+
+- Type DOIs / ISBNs / arXiv ids in the top box and press Enter, use **Add PDFs…**,
+  or drop PDFs onto the window. Lookups run in the background, one at a time.
+- Sidebar: filter by tag. While a tag is selected, new entries get that tag.
+- Table: click a column header to sort; tick rows (or ⌘-click) to select them;
+  double-click opens the attached PDF.
+- **Export selected…** / **Copy BibTeX** for the ticked rows; **Export shown…** for the
+  current filter.
+- Details panel: links, tags, attach/open the PDF, edit any field or the citation key,
+  remove, and a live BibTeX preview.
+- Entries found by Crossref search (not by the PDF itself) are tagged `to-verify`.
+- The app and the CLI share the same library file; changes made by one are picked up
+  by the other.
+
+## Command line
 
 ```sh
 # Add references: mix identifiers and PDFs freely

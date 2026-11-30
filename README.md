@@ -55,6 +55,40 @@ scripts/bundle-macos.sh /Applications      # build Polyref.app (and optionally i
 - The app and the CLI share the same library file; changes made by one are picked up
   by the other.
 
+## Citations and Apple Pages
+
+Pick a citation style in the app (toolbar **Style**) or with `polyref style <id>`.
+The list has **143 journals** mapped to their official style (Phys. Rev. Lett., Nano
+Letters, Nature Communications, JACS, Adv. Mater., Cell, IEEE TPAMI, …) and ~100
+styles (APS, AIP, IOP, ACS, RSC, Nature, Science, PNAS, IEEE, ACM, Springer, Elsevier,
+APA, Chicago, Vancouver, ABNT, …). Any other [CSL style](https://www.zotero.org/styles)
+works too: drop its `.csl` file into `~/Library/Application Support/polyref/styles/`.
+
+**Writing a document in Pages**
+
+1. Where a citation goes, type a placeholder: `{@ando2013topological}`, or several:
+   `{@ando2013topological; @abbott2016observation}`.
+2. Where the reference list goes, type `{@bibliography}`.
+3. In Polyref: **Pages ▾ → Format Pages document…** (or
+   `polyref pages format Thesis.pages --style "journal:Physical Review B"`).
+
+Polyref writes **`Thesis (formatted).pages`** next to the original, with numbered or
+author–year citations and the formatted reference list (italics and bold kept). The
+original keeps its placeholders, so you can keep writing and re-format, or switch
+style, at any time. Unknown keys stay visible as `{@key}`.
+
+**Inserting while you write**: **Pages ▾ → Install “Insert Citation” in Pages…** adds
+*Pages → Services → Polyref – Insert Citation*. It opens a small picker; Enter inserts
+the placeholder (or a formatted citation / full reference) at the cursor. Give it a
+keyboard shortcut in *System Settings → Keyboard → Keyboard Shortcuts → Services → Text*.
+In the main window, **Cite ▾** and **Copy citation / Copy references** copy rich text
+you can paste into Pages, Keynote, Mail, etc.
+
+Notes: the first time, macOS asks to let Polyref control Pages (*Privacy & Security →
+Automation*). Only the document body is processed (not footnotes, text boxes or
+tables). Pages' scripting cannot apply superscript, so superscript styles (Nature,
+ACS, …) use Unicode superscript digits (¹²³). Save the document before formatting.
+
 ## Command line
 
 ```sh
@@ -82,6 +116,13 @@ polyref attach ando2013topological ~/Papers/ando.pdf
 polyref rekey ando2013topological ando2013
 polyref remove ando2013           # alias: rm
 polyref path                      # where the library lives
+
+# Citations
+polyref styles "phys rev"         # find a style or journal
+polyref style "journal:Nano Letters"   # set the library's style
+polyref cite ando2013topological abbott2016observation [--html]
+polyref pages format Thesis.pages [--style american-physics-society]
+polyref pages install-quick-action
 ```
 
 ## Accepted inputs
@@ -120,6 +161,14 @@ with `a`, `b`, … appended on collisions. Adding a work already in the library
 - `POLYREF_MAILTO` — optional contact address sent in the User-Agent; Crossref
   routes such requests to its faster "polite" pool. Requests are retried with
   backoff when rate-limited.
+
+## Development
+
+- `cargo test`: unit tests (no network, no Pages).
+- `cargo run --example pages_smoke -- <library.json> <doc.pages> [style]`: end-to-end
+  check of the Pages pass (opens Pages).
+- `scripts/update-styles.py`: refresh the bundled journal table and styles from the CSL
+  repository (styles are CC BY-SA 3.0, see `assets/styles/LICENSE.md`).
 
 ## Output notes
 

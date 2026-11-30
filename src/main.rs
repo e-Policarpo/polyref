@@ -75,8 +75,58 @@ enum Command {
         #[arg(required = true)]
         pdfs: Vec<PathBuf>,
     },
+    /// List citation styles (journals, built-in, bundled, your own .csl files)
+    Styles {
+        /// Only styles whose name or id contains this text
+        query: Option<String>,
+        /// Print only the CSL ids of hayagriva's built-in styles (for scripts/update-styles.py)
+        #[arg(long, hide = true)]
+        builtin_ids: bool,
+    },
+    /// Show or set the library's citation style
+    Style {
+        /// Style id from `polyref styles` (e.g. american-physics-society, "journal:Nano Letters")
+        id: Option<String>,
+    },
+    /// Format a citation and its reference list
+    Cite {
+        #[arg(required = true)]
+        keys: Vec<String>,
+        /// Style id (default: the library's style)
+        #[arg(short, long)]
+        style: Option<String>,
+        /// Output HTML instead of plain text
+        #[arg(long)]
+        html: bool,
+    },
+    /// Apple Pages integration
+    Pages {
+        #[command(subcommand)]
+        command: PagesCommand,
+    },
     /// Print the library file location
     Path,
+}
+
+#[derive(Subcommand)]
+enum PagesCommand {
+    /// Make a formatted copy of a Pages document: {@key} placeholders become
+    /// citations and {@bibliography} becomes the reference list
+    Format {
+        document: PathBuf,
+        /// Style id (default: the library's style)
+        #[arg(short, long)]
+        style: Option<String>,
+        /// Output document [default: "<name> (formatted).pages"]
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Add "Polyref – Insert Citation" to Pages' Services menu
+    InstallQuickAction {
+        /// Polyref app executable that provides the picker
+        #[arg(long, default_value = "/Applications/Polyref.app/Contents/MacOS/Polyref")]
+        picker: PathBuf,
+    },
 }
 
 #[derive(Args)]
@@ -196,6 +246,79 @@ fn run() -> Result<()> {
                 }
             }
         }
+        Command::Styles { query, builtin_ids } => {
+            let cat = polyref::cite::catalog();
+            if builtin_ids {
+                for st in cat.iter().filter(|s| s.group == polyref::cite::Group::BuiltIn) {
+                    println!("{}", st.id);
+                }
+                return Ok(());
+            }
+            let q = query.map(|q| q.to_lowercase());
+            let current = lib.style_id();
+            for st in cat {
+                if q.as_ref().is_some_and(|q| !st.name.to_lowercase().contains(q) && !st.id.to_lowercase().contains(q)) {
+                    continue;
+                }
+                let group = match st.group {
+                    polyref::cite::Group::Journal => "journal",
+                    polyref::cite::Group::BuiltIn => "built-in",
+                    polyref::cite::Group::Bundled => "bundled",
+                    polyref::cite::Group::User => "yours",
+                };
+                let mark = if st.id == current { "*" } else { " " };
+                match &st.parent {
+                    Some(p) => println!("{mark} {:<9} {:<50} → {p}", group, st.id),
+                    None => println!("{mark} {:<9} {:<50} {}", group, st.id, st.name),
+                }
+            }
+        }
+        Command::Style { id } => match id {
+            None => println!("{} ({})", lib.style_id(), polyref::cite::style_name(&lib.style_id())),
+            Some(id) => {
+                polyref::cite::load_style(&id)?; // validate
+                lib.style = Some(id.clone());
+                lib.save()?;
+                eprintln!("style set to {id} ({})", polyref::cite::style_name(&id));
+            }
+        },
+        Command::Cite { keys, style, html } => {
+            let style = style.unwrap_or_else(|| lib.style_id());
+            let out = polyref::cite::cite_keys(&lib, &style, &keys)?;
+            if !out.missing.is_empty() {
+                eprintln!("not in library: {}", out.missing.join(", "));
+            }
+            let render = |r: &polyref::cite::Rich| if html { polyref::cite::html(r) } else { polyref::cite::plain(r) };
+            if let Some(c) = out.citations.first() {
+                println!("{}", render(c).trim_start_matches('\u{a0}'));
+            }
+            println!();
+            for (_, r) in &out.bibliography {
+                println!("{}", render(r));
+            }
+        }
+        Command::Pages { command } => match command {
+            PagesCommand::Format { document, style, output } => {
+                let opts = polyref::pages::Options { style_id: style.unwrap_or_else(|| lib.style_id()), output };
+                eprintln!("formatting with {} …", polyref::cite::style_name(&opts.style_id));
+                let r = polyref::pages::format_document(&lib, &document, &opts)?;
+                println!("wrote {}", r.output.display());
+                println!("{} citations, {} references{}", r.citations, r.references,
+                    if r.bibliography_placed { "" } else { " (no {@bibliography} placeholder: reference list not inserted)" });
+                if !r.missing.is_empty() {
+                    println!("not in library (left as placeholders): {}", r.missing.join(", "));
+                }
+            }
+            PagesCommand::InstallQuickAction { picker } => {
+                if !picker.exists() {
+                    bail!("{} not found; install Polyref.app first or pass --picker", picker.display());
+                }
+                let p = polyref::pages::install_quick_action(&picker)?;
+                println!("installed {}", p.display());
+                println!("In Pages: Pages menu → Services → {}.", polyref::pages::QUICK_ACTION_NAME);
+                println!("Give it a shortcut in System Settings → Keyboard → Keyboard Shortcuts → Services → Text.");
+            }
+        },
         Command::Path => println!("{}", lib.path().display()),
     }
     Ok(())

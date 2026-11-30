@@ -7,10 +7,13 @@ use std::path::{Path, PathBuf};
 
 const FORMAT_VERSION: u32 = 1;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Library {
     pub version: u32,
     pub entries: Vec<Entry>,
+    /// Citation style id for Pages/cite output (see `cite::catalog`); None = default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
     #[serde(skip)]
     path: PathBuf,
     /// File modification time when we last read or wrote it.
@@ -38,7 +41,7 @@ pub fn default_path() -> PathBuf {
 impl Library {
     pub fn open(path: &Path) -> Result<Self> {
         if !path.exists() {
-            return Ok(Self { version: FORMAT_VERSION, entries: vec![], path: path.into(), mtime: None });
+            return Ok(Self { version: FORMAT_VERSION, path: path.into(), ..Default::default() });
         }
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading library {}", path.display()))?;
@@ -96,6 +99,11 @@ impl Library {
         let slot = self.get_mut(old_key).with_context(|| format!("no entry {old_key:?}"))?;
         *slot = new;
         Ok(())
+    }
+
+    /// The library's citation style id, or the default.
+    pub fn style_id(&self) -> String {
+        self.style.clone().unwrap_or_else(|| crate::cite::DEFAULT_STYLE.to_string())
     }
 
     pub fn path(&self) -> &Path {

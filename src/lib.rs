@@ -6,5 +6,7 @@ pub mod fetch;
 pub mod ident;
 pub mod library;
 pub mod metadata;
+pub mod cite;
+pub mod pages;
 pub mod pdf;
 pub mod resolve;

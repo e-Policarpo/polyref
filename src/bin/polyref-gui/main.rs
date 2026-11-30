@@ -24,7 +24,17 @@ const ENTRY_KINDS: &[&str] = &[
 /// Tag given to entries matched by a Crossref search rather than the file itself.
 const REVIEW_TAG: &str = "to-verify";
 
+mod cite_ui;
+mod pick;
+
+use cite_ui::CiteKind;
+use polyref::cite::StyleInfo;
+use polyref::pages;
+
 fn main() -> eframe::Result {
+    if std::env::args().any(|a| a == "--pick") {
+        return pick::run();
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Polyref")
@@ -32,7 +42,7 @@ fn main() -> eframe::Result {
             .with_min_inner_size([800.0, 480.0])
             .with_drag_and_drop(true)
             .with_icon(
-                eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon.png"))
+                eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icon.png"))
                     .expect("bundled icon is a valid PNG"),
             ),
         ..Default::default()
@@ -87,6 +97,12 @@ struct App {
     log: Vec<(Level, String)>,
     show_log: bool,
     last_disk_check: f64,
+
+    catalog: Vec<StyleInfo>,
+    style_filter: String,
+    pages_tx: Sender<Result<pages::Report, String>>,
+    pages_rx: Receiver<Result<pages::Report, String>>,
+    pages_busy: bool,
 }
 
 impl App {
@@ -116,6 +132,7 @@ impl App {
             Err(e) => (Library::default(), Some(format!("{e:#}"))),
         };
 
+        let (pages_tx, pages_rx) = channel();
         Self {
             lib,
             load_error,
@@ -134,6 +151,11 @@ impl App {
             log: Vec::new(),
             show_log: false,
             last_disk_check: 0.0,
+            catalog: polyref::cite::catalog(),
+            style_filter: String::new(),
+            pages_tx,
+            pages_rx,
+            pages_busy: false,
         }
     }
 
@@ -289,6 +311,116 @@ impl App {
 
     // ---- panels -----------------------------------------------------------
 
+    fn copy_cite(&mut self, ctx: &egui::Context, keys: &[String], kind: CiteKind) {
+        let what = match kind {
+            CiteKind::Placeholder => "placeholder",
+            CiteKind::Citation => "citation",
+            CiteKind::Reference => "reference list",
+        };
+        match cite_ui::render(&self.lib, &self.lib.style_id(), keys, kind) {
+            Ok((html, plain)) => {
+                cite_ui::copy_rich(ctx, &html, &plain);
+                self.log(Level::Info, format!("copied {what}: {}", plain.lines().next().unwrap_or("")));
+            }
+            Err(e) => self.log(Level::Error, format!("{e:#}")),
+        }
+    }
+
+    /// Style picker, citation copy buttons and the Pages menu.
+    fn cite_bar(&mut self, ui: &mut egui::Ui) {
+        ui.label("Style");
+        let current = self.lib.style_id();
+        if let Some(id) = cite_ui::style_picker(ui, "main-style", &current, &mut self.style_filter, &self.catalog) {
+            let name = polyref::cite::style_name(&id);
+            if self.mutate(|lib| {
+                lib.style = Some(id);
+                Ok(())
+            }) {
+                self.log(Level::Info, format!("citation style: {name}"));
+            }
+            self.style_filter.clear();
+        }
+        let sel: Vec<String> = self.checked.iter().cloned().collect();
+        let n = sel.len();
+        if ui.add_enabled(n > 0, egui::Button::new(format!("Copy citation ({n})"))).clicked() {
+            self.copy_cite(ui.ctx(), &sel, CiteKind::Citation);
+        }
+        if ui.add_enabled(n > 0, egui::Button::new(format!("Copy references ({n})"))).clicked() {
+            self.copy_cite(ui.ctx(), &sel, CiteKind::Reference);
+        }
+        ui.separator();
+        ui.menu_button("Pages ▾", |ui| {
+            if ui
+                .add_enabled(!self.pages_busy, egui::Button::new("Format Pages document…"))
+                .on_hover_text("Makes “Name (formatted).pages”: {@key} → citations, {@bibliography} → reference list")
+                .clicked()
+            {
+                ui.close();
+                if let Some(doc) = rfd::FileDialog::new().set_title("Format Pages document").add_filter("Pages", &["pages"]).pick_file() {
+                    self.start_pages_format(doc);
+                }
+            }
+            if ui.button("Install “Insert Citation” in Pages…").clicked() {
+                ui.close();
+                self.install_quick_action();
+            }
+            ui.separator();
+            ui.weak("While writing, type {@key} (or {@a; @b}) for citations\nand {@bibliography} where the list goes.");
+        });
+        if self.pages_busy {
+            ui.spinner();
+            ui.label("formatting in Pages…");
+        }
+    }
+
+    fn start_pages_format(&mut self, doc: PathBuf) {
+        let lib = self.lib.clone();
+        let opts = pages::Options { style_id: lib.style_id(), output: None };
+        let tx = self.pages_tx.clone();
+        self.pages_busy = true;
+        self.log(Level::Info, format!("formatting {} with {} …", doc.display(), polyref::cite::style_name(&opts.style_id)));
+        std::thread::spawn(move || {
+            let r = pages::format_document(&lib, &doc, &opts).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(r);
+        });
+    }
+
+    fn drain_pages(&mut self) {
+        while let Ok(r) = self.pages_rx.try_recv() {
+            self.pages_busy = false;
+            match r {
+                Ok(rep) => {
+                    self.log(
+                        Level::Info,
+                        format!("wrote {}: {} citations, {} references", rep.output.display(), rep.citations, rep.references),
+                    );
+                    if !rep.bibliography_placed {
+                        self.log(Level::Warn, "no {@bibliography} placeholder found, so no reference list was inserted");
+                    }
+                    if !rep.missing.is_empty() {
+                        self.log(Level::Warn, format!("not in library (left as placeholders): {}", rep.missing.join(", ")));
+                    }
+                }
+                Err(e) => self.log(Level::Error, e),
+            }
+            self.show_log = true;
+        }
+    }
+
+    fn install_quick_action(&mut self) {
+        // Prefer the running app bundle; fall back to the installed one.
+        let exe = std::env::current_exe().ok().filter(|p| p.to_string_lossy().contains(".app/"));
+        let picker = exe.unwrap_or_else(|| PathBuf::from("/Applications/Polyref.app/Contents/MacOS/Polyref"));
+        match pages::install_quick_action(&picker) {
+            Ok(_) => {
+                self.log(Level::Info, format!("installed. In Pages: Pages menu → Services → {}", pages::QUICK_ACTION_NAME));
+                self.log(Level::Info, "Tip: give it a shortcut in System Settings → Keyboard → Keyboard Shortcuts → Services → Text");
+            }
+            Err(e) => self.log(Level::Error, format!("{e:#}")),
+        }
+        self.show_log = true;
+    }
+
     fn toolbar(&mut self, ui: &mut egui::Ui, visible: &[usize]) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -368,6 +500,8 @@ impl App {
                 self.export(shown_keys);
             }
         });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| self.cite_bar(ui));
         ui.add_space(6.0);
     }
 
@@ -653,6 +787,18 @@ impl App {
                     ui.ctx().copy_text(entry.to_bibtex());
                     self.log(Level::Info, format!("copied {key}"));
                 }
+                ui.menu_button("Cite ▾", |ui| {
+                    let keys = vec![key.clone()];
+                    if ui.button("Copy citation").clicked() {
+                        self.copy_cite(ui.ctx(), &keys, CiteKind::Citation);
+                    }
+                    if ui.button("Copy reference").clicked() {
+                        self.copy_cite(ui.ctx(), &keys, CiteKind::Reference);
+                    }
+                    if ui.button(format!("Copy {{@{key}}}")).on_hover_text("Placeholder for “Format Pages document”").clicked() {
+                        self.copy_cite(ui.ctx(), &keys, CiteKind::Placeholder);
+                    }
+                });
                 if !self.confirm_remove {
                     if ui.button("Remove…").clicked() {
                         self.confirm_remove = true;
@@ -816,6 +962,7 @@ impl eframe::App for App {
             self.log(Level::Error, format!("could not open library: {e}"));
         }
         self.drain_results();
+        self.drain_pages();
         self.check_disk(ctx.input(|i| i.time));
         ctx.request_repaint_after(Duration::from_secs(2));
 

@@ -1,15 +1,26 @@
 #!/bin/sh
-# Build Polyref.app (release) into target/. Usage: scripts/bundle-macos.sh [install-dir]
-# With an install dir (e.g. ~/Applications), the bundle is copied there too.
+# Build Polyref.app (release) into target/bundle/<arch>/.
+# Usage: scripts/bundle-macos.sh [install-dir]   e.g. scripts/bundle-macos.sh /Applications
+#
+# Architecture: main builds x86_64 (runs under Rosetta on Apple Silicon); the
+# arm64 branch builds native aarch64. Override with POLYREF_TARGET=<rust target>.
 set -eu
 cd "$(dirname "$0")/.."
-cargo build --release --bin polyref-gui
+
+TARGET=${POLYREF_TARGET:-x86_64-apple-darwin}
+case "$TARGET" in
+  aarch64-*) ARCH=arm64 ;;
+  x86_64-*)  ARCH=x86_64 ;;
+  *) echo "unsupported target $TARGET" >&2; exit 1 ;;
+esac
+
+cargo build --release --bin polyref-gui --target "$TARGET"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-APP=target/Polyref.app
+APP=target/bundle/$ARCH/Polyref.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-cp target/release/polyref-gui "$APP/Contents/MacOS/Polyref"
+cp "target/$TARGET/release/polyref-gui" "$APP/Contents/MacOS/Polyref"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -17,7 +28,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleName</key><string>Polyref</string>
   <key>CFBundleDisplayName</key><string>Polyref</string>
-  <key>CFBundleIdentifier</key><string>local.polyref</string>
+  <key>CFBundleIdentifier</key><string>io.github.e-policarpo.polyref</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleExecutable</key><string>Polyref</string>
@@ -29,7 +40,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 codesign --force --sign - "$APP" >/dev/null 2>&1 || true
-echo "built $APP"
+echo "built $APP ($ARCH)"
 if [ $# -ge 1 ]; then
   mkdir -p "$1"
   rm -rf "$1/Polyref.app"

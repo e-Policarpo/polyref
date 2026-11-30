@@ -6,9 +6,30 @@ arXiv ids or PDFs; it keeps a library and writes BibTeX for whichever entries yo
 
 ## Install
 
+### Installer package (no Rust needed)
+
+Download a `.pkg` from [Releases](https://github.com/e-Policarpo/polyref/releases):
+
+| Package | For | Branch |
+|---|---|---|
+| `Polyref-<version>-arm64.pkg` | Apple Silicon Macs (M1 and later), native | `arm64` |
+| `Polyref-<version>-x86_64.pkg` | Intel Macs; also runs on Apple Silicon via Rosetta | `main` |
+
+The package is not signed by an Apple Developer ID, so macOS blocks it the first
+time: open it, dismiss the warning, then go to **System Settings → Privacy & Security**
+and click **Open Anyway**. It installs `Polyref.app` into `/Applications`.
+
+### From source
+
 ```sh
-cargo install --path .
+cargo install --path .                        # CLI
+scripts/bundle-macos.sh /Applications         # desktop app
+scripts/make-pkg.sh                           # installer → target/Polyref-<version>-<arch>.pkg
 ```
+
+`main` builds x86_64 and the `arm64` branch builds native Apple Silicon binaries
+(set `POLYREF_TARGET` to override). The two branches share all code; only the
+default build target differs.
 
 ## Desktop app
 

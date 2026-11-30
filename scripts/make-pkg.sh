@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 scripts/bundle-macos.sh
-TARGET=${POLYREF_TARGET:-x86_64-apple-darwin}
+TARGET=${POLYREF_TARGET:-aarch64-apple-darwin}
 case "$TARGET" in aarch64-*) ARCH=arm64; HOSTS=arm64 ;; *) ARCH=x86_64; HOSTS=x86_64,arm64 ;; esac
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 ID=io.github.e-policarpo.polyref

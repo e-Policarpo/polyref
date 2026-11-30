@@ -1,0 +1,3 @@
+# arm64 branch: build native Apple Silicon binaries by default.
+[build]
+target = "aarch64-apple-darwin"

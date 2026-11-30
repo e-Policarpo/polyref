@@ -2,12 +2,12 @@
 # Build Polyref.app (release) into target/bundle/<arch>/.
 # Usage: scripts/bundle-macos.sh [install-dir]   e.g. scripts/bundle-macos.sh /Applications
 #
-# Architecture: main builds x86_64 (runs under Rosetta on Apple Silicon); the
-# arm64 branch builds native aarch64. Override with POLYREF_TARGET=<rust target>.
+# Architecture: this (arm64) branch builds native aarch64; main builds x86_64
+# (Rosetta). Override with POLYREF_TARGET=<rust target>.
 set -eu
 cd "$(dirname "$0")/.."
 
-TARGET=${POLYREF_TARGET:-x86_64-apple-darwin}
+TARGET=${POLYREF_TARGET:-aarch64-apple-darwin}
 case "$TARGET" in
   aarch64-*) ARCH=arm64 ;;
   x86_64-*)  ARCH=x86_64 ;;

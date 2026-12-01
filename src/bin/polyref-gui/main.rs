@@ -85,7 +85,8 @@ struct App {
 
     input: String,
     query: String,
-    tag_filter: Option<String>,
+    /// Selected tags; entries must carry all of them.
+    tag_filter: BTreeSet<String>,
     sort: (SortBy, bool), // (column, ascending)
 
     checked: BTreeSet<String>,
@@ -176,7 +177,7 @@ impl App {
             pending: 0,
             input: String::new(),
             query: String::new(),
-            tag_filter: None,
+            tag_filter: BTreeSet::new(),
             sort: (SortBy::Added, false),
             checked: BTreeSet::new(),
             focused: None,
@@ -356,9 +357,7 @@ impl App {
                         self.focused = Some(k);
                         continue;
                     }
-                    if let Some(t) = &self.tag_filter {
-                        entry.tags.insert(t.clone());
-                    }
+                    entry.tags.extend(self.tag_filter.iter().cloned());
                     if r.needs_review {
                         entry.tags.insert(REVIEW_TAG.into());
                     }
@@ -595,8 +594,10 @@ impl App {
                 ui.spinner();
                 ui.label(format!("looking up {}…", self.pending));
             }
-            if let Some(t) = &self.tag_filter {
-                ui.weak(format!("new entries get tag “{t}”"));
+            if !self.tag_filter.is_empty() {
+                let list = self.tag_filter.iter().map(|t| format!("“{t}”")).collect::<Vec<_>>().join(", ");
+                let s = if self.tag_filter.len() == 1 { "" } else { "s" };
+                ui.weak(format!("new entries get tag{s} {list}"));
             }
         });
         ui.add_space(4.0);
@@ -651,20 +652,44 @@ impl App {
         ui.add_space(4.0);
         let total = self.lib.entries.len();
         if ui
-            .selectable_label(self.tag_filter.is_none(), format!("All references  ({total})"))
+            .selectable_label(self.tag_filter.is_empty(), format!("All references  ({total})"))
             .clicked()
         {
-            self.tag_filter = None;
+            self.tag_filter.clear();
         }
-        let tags = self.lib.all_tags();
+        // Counts are narrowed to the current selection: with A picked, B shows
+        // how many entries are in both, i.e. what you get by adding B.
+        let selected: Vec<String> = self.tag_filter.iter().cloned().collect();
+        let tags = self.lib.tag_counts_within(&selected);
         if !tags.is_empty() {
             ui.add_space(8.0);
-            ui.label(RichText::new("TAGS").small().weak());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("TAGS").small().weak())
+                    .on_hover_text("Click several tags to show only references that have all of them");
+                if !self.tag_filter.is_empty() {
+                    let n = self.tag_filter.len();
+                    if ui.small_button(format!("clear ({n})")).clicked() {
+                        self.tag_filter.clear();
+                    }
+                }
+            });
             egui::ScrollArea::vertical().id_salt("tags").show(ui, |ui| {
                 for (t, n) in tags {
-                    let on = self.tag_filter.as_deref() == Some(t.as_str());
-                    if ui.selectable_label(on, format!("{t}  ({n})")).clicked() {
-                        self.tag_filter = if on { None } else { Some(t) };
+                    let on = self.tag_filter.contains(&t);
+                    let mut label = RichText::new(format!("{t}  ({n})"));
+                    if n == 0 && !on {
+                        label = label.weak();
+                    }
+                    if ui
+                        .selectable_label(on, label)
+                        .on_hover_text(if on { "Click to remove from filter" } else { "Click to add to filter (AND)" })
+                        .clicked()
+                    {
+                        if on {
+                            self.tag_filter.remove(&t);
+                        } else {
+                            self.tag_filter.insert(t);
+                        }
                     }
                 }
             });

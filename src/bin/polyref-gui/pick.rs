@@ -40,6 +40,8 @@ struct Picker {
     checked: BTreeSet<String>,
     cursor: usize,
     mode: Mode,
+    /// (style id, its citations need the whole document), cached per style.
+    whole_doc: Option<(String, bool)>,
     error: Option<String>,
     first_frame: bool,
 }
@@ -57,6 +59,7 @@ impl Picker {
             checked: BTreeSet::new(),
             cursor: 0,
             mode: Mode::Placeholder,
+            whole_doc: None,
             error: None,
             first_frame: true,
         }
@@ -109,21 +112,42 @@ impl eframe::App for Picker {
             self.cursor -= 1;
         }
 
+        // Numbered styles ([1], ¹) can only number citations when the whole document is
+        // formatted, so a citation inserted on its own would always read [1].
+        if self.whole_doc.as_ref().is_none_or(|(id, _)| *id != self.style) {
+            let numbered = cite::load_style(&self.style).is_ok_and(|s| cite::citations_need_whole_document(&s));
+            self.whole_doc = Some((self.style.clone(), numbered));
+        }
+        let numbered = self.whole_doc.as_ref().is_some_and(|(_, n)| *n);
+        if numbered && self.mode == Mode::Citation {
+            self.mode = Mode::Placeholder;
+        }
+
         egui::CentralPanel::default_margins().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.radio_value(&mut self.mode, Mode::Placeholder, "Placeholder {@key}")
-                    .on_hover_text("For “Format Pages document”: numbered later, in order");
-                ui.radio_value(&mut self.mode, Mode::Citation, "Citation");
+                    .on_hover_text("For “Format Document”: becomes the citation, numbered in order, when the document is formatted");
+                let citation = ui
+                    .add_enabled(!numbered, egui::RadioButton::new(self.mode == Mode::Citation, "Citation"))
+                    .on_hover_text("Inserts the formatted citation now (author–year styles)")
+                    .on_disabled_hover_text(
+                        "Not available for numbered styles: a citation inserted on its own would always be number 1. \
+                         Use a placeholder; numbers are assigned when the document is formatted.",
+                    );
+                if citation.clicked() {
+                    self.mode = Mode::Citation;
+                }
                 ui.radio_value(&mut self.mode, Mode::Reference, "Full reference");
             });
-            if self.mode != Mode::Placeholder {
-                ui.horizontal(|ui| {
-                    ui.label("Style");
-                    if let Some(s) = cite_ui::style_picker(ui, "pick-style", &self.style, &mut self.style_filter, &self.catalog) {
-                        self.style = s;
-                    }
-                });
-            }
+            ui.horizontal(|ui| {
+                ui.label("Style");
+                if let Some(s) = cite_ui::style_picker(ui, "pick-style", &self.style, &mut self.style_filter, &self.catalog) {
+                    self.style = s;
+                }
+                if numbered {
+                    ui.weak("numbered style: use placeholders");
+                }
+            });
             ui.add_space(4.0);
             let search = ui.add(
                 egui::TextEdit::singleline(&mut self.query)

@@ -88,6 +88,20 @@ impl Library {
         m
     }
 
+    /// Every tag with the number of entries that carry it *and* all of
+    /// `selected` (i.e. the size of the intersection if it were added).
+    /// Tags with no overlap are kept with a count of 0.
+    pub fn tag_counts_within(&self, selected: &[String]) -> std::collections::BTreeMap<String, usize> {
+        let mut m: std::collections::BTreeMap<String, usize> =
+            self.all_tags().into_keys().map(|t| (t, 0)).collect();
+        for e in self.entries.iter().filter(|e| selected.iter().all(|t| e.tags.contains(t))) {
+            for t in &e.tags {
+                *m.get_mut(t).unwrap() += 1;
+            }
+        }
+        m
+    }
+
     /// Replace the entry stored under `old_key` (the new one may have a different key).
     pub fn replace(&mut self, old_key: &str, new: Entry) -> Result<()> {
         if new.key.trim().is_empty() {
@@ -238,5 +252,34 @@ mod tests {
         assert_eq!(lib.filter(Some("graphene"), &[]).len(), 2);
         assert_eq!(lib.filter(Some("geim"), &[]).len(), 1);
         assert_eq!(lib.filter(None, &["2d".into()]).len(), 1);
+    }
+
+    #[test]
+    fn multi_tag_intersection() {
+        // 10 papers under A, 20 under B, 3 of them under both.
+        let mut lib = Library::default();
+        for i in 0..27 {
+            let mut e = entry(&format!("p{i}"), &format!("10.1/{i}"));
+            if i < 10 {
+                e.tags.insert("A".into());
+            }
+            if i >= 7 {
+                e.tags.insert("B".into());
+            }
+            lib.insert(e);
+        }
+        let (a, b) = (String::from("A"), String::from("B"));
+        assert_eq!(lib.filter(None, std::slice::from_ref(&a)).len(), 10);
+        assert_eq!(lib.filter(None, std::slice::from_ref(&b)).len(), 20);
+        assert_eq!(lib.filter(None, &[a.clone(), b.clone()]).len(), 3);
+
+        let all = lib.tag_counts_within(&[]);
+        assert_eq!((all["A"], all["B"]), (10, 20));
+        let within_a = lib.tag_counts_within(std::slice::from_ref(&a));
+        assert_eq!((within_a["A"], within_a["B"]), (10, 3));
+        let mut lone = entry("lone", "10.1/x");
+        lone.tags.insert("C".into());
+        lib.insert(lone);
+        assert_eq!(lib.tag_counts_within(&[a, b])["C"], 0);
     }
 }

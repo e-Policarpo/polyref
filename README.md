@@ -53,7 +53,10 @@ scripts/bundle-macos.sh /Applications      # build Polyref.app (and optionally i
 
 - Type DOIs / ISBNs / arXiv ids in the top box and press Enter, use **Add PDFs…**,
   or drop PDFs onto the window. Lookups run in the background, one at a time.
-- Sidebar: filter by tag. While a tag is selected, new entries get that tag.
+- Sidebar: filter by tag. Click several tags to show only references that have *all*
+  of them (intersection); the counts next to each tag narrow to the current selection,
+  so they show what you would get by adding that tag. While tags are selected, new
+  entries get all of them.
 - Table: click a column header to sort; tick rows (or ⌘-click) to select them;
   double-click opens the attached PDF.
 - **Export selected…** / **Copy BibTeX** for the ticked rows; **Export shown…** for the
@@ -115,6 +118,7 @@ polyref identify paper.pdf
 # Browse
 polyref list                      # alias: ls
 polyref list --tag thesis --query "topological 2013"
+polyref list --tag thesis --tag stm        # entries with both tags
 polyref show ando2013topological
 
 # Export BibTeX

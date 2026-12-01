@@ -361,6 +361,32 @@ pub fn format(
     Ok(Output { citations, bibliography, missing })
 }
 
+/// True when a citation's text depends on the other works cited in the document,
+/// as in every numbered style ("[1]", "¹"): numbered by order of citation (APS,
+/// Nature) or alphabetically (ACM). Such a citation is only right when the whole
+/// document is formatted together; formatted on its own it always gets number 1.
+/// Tested by citing each of two sample works alone and after the other, which also
+/// covers user .csl files without a `citation-format` category. If the test cannot
+/// run, the answer is false.
+pub fn citations_need_whole_document(style: &IndependentStyle) -> bool {
+    const SAMPLE: &str = "@article{pra, author={Alpha, Anna}, title={One}, journal={J. Test}, year={2001}}\n\
+                          @article{prb, author={Beta, Bruno}, title={Two}, journal={J. Test}, year={2005}}";
+    let Ok(bib) = hayagriva::io::from_biblatex_str(SAMPLE) else { return false };
+    let (Some(a), Some(b)) = (bib.get("pra"), bib.get("prb")) else { return false };
+    // Text of the last citation after citing `works` one by one.
+    let last = |works: &[&hayagriva::Entry]| -> Option<String> {
+        let mut driver = BibliographyDriver::new();
+        for &e in works {
+            driver.citation(CitationRequest::from_items(vec![CitationItem::with_entry(e)], style, locales()));
+        }
+        let out = driver.finish(BibliographyRequest::new(style, None, locales()));
+        let mut r = Rich::new();
+        walk(&out.citations.last()?.citation, &mut r);
+        Some(plain(&r))
+    };
+    last(&[a]) != last(&[b, a]) || last(&[b]) != last(&[a, b])
+}
+
 /// Convenience: one citation for `keys` plus their bibliography entries.
 pub fn cite_keys(lib: &crate::library::Library, style_id: &str, keys: &[String]) -> Result<Output> {
     let style = load_style(style_id)?;
@@ -434,6 +460,17 @@ mod tests {
         let out = format(&lib(), &style, &[vec!["abbott2016".into(), "ando2013".into()]]).unwrap();
         let c = unicode_superscripts(&out.citations[0]);
         assert_eq!(plain(&c), "¹˒²");
+    }
+
+    #[test]
+    fn whole_document_styles() {
+        // numbered by citation order, superscript, and alphabetically numbered (ACM)
+        for id in ["american-physics-society", "journal:Nature Communications", "association-for-computing-machinery"] {
+            assert!(citations_need_whole_document(&load_style(id).unwrap()), "{id} is numbered");
+        }
+        for id in ["apa", "chicago-author-date", "alphanumeric"] {
+            assert!(!citations_need_whole_document(&load_style(id).unwrap()), "{id} stands alone");
+        }
     }
 
     #[test]

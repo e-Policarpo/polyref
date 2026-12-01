@@ -97,7 +97,9 @@ style, at any time. Unknown keys stay visible as `{@key}`.
 items under *Pages → Services*:
 
 - **Polyref – Insert Citation** opens a small picker; Enter inserts the placeholder (or
-  a formatted citation / full reference) at the cursor.
+  a formatted citation / full reference) at the cursor. *Citation* is greyed out for
+  numbered styles ([1], ¹, also alphabetically numbered ones like ACM): numbers depend
+  on the rest of the document, so use placeholders there.
 - **Polyref – Format Document** formats the document you are in, without opening
   Polyref: it saves the document if it has unsaved edits, writes
   `Name (formatted).pages` and reports the result in a notification. Run from a

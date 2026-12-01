@@ -7,8 +7,10 @@
 //! the chosen CSL style and inserts the formatted reference list. The original keeps
 //! its placeholders, so you can re-run with another style at any time.
 //!
-//! **Quick insert.** [`install_quick_action`] adds a Services-menu item to Pages that
-//! opens Polyref's picker and types the chosen placeholder/citation at the cursor.
+//! **Services menu.** [`install_quick_action`] adds two items to Pages' Services menu:
+//! *Insert Citation* opens Polyref's picker and types the chosen placeholder/citation
+//! at the cursor; *Format Document* runs [`format_front_document`] on the document
+//! you are in.
 //!
 //! Pages is driven through AppleScript (`osascript`). Its scripting can set fonts but
 //! not superscript, so superscript citations use Unicode superscript digits.
@@ -22,7 +24,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
-use std::time::{Duration, Instant, SystemTime};
 use unicode_segmentation::UnicodeSegmentation;
 
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{@([^{}\r\n]+)\}").unwrap());
@@ -149,10 +150,6 @@ pub struct Options {
     pub style_id: String,
     /// Where to write; default "<name> (formatted).pages" next to the source.
     pub output: Option<PathBuf>,
-    /// Unattended run (re-format on save): format whatever is saved on disk even if
-    /// the original has newer unsaved edits, give the window focus back right after
-    /// opening the copy, and close the copy when done.
-    pub background: bool,
 }
 
 #[derive(Debug)]
@@ -206,7 +203,7 @@ end tell"#,
         src = posix(&src),
         dest = posix(&dest),
     ))?;
-    if state == "modified" && !opts.background {
+    if state == "modified" {
         bail!("{} has unsaved changes in Pages; save it first", src.display());
     }
 
@@ -216,19 +213,9 @@ end tell"#,
     copy_recursively(&src, &dest).with_context(|| format!("copying to {}", dest.display()))?;
 
     // Open the copy and read its body text.
-    // In background mode, note the window the user is in and raise it again as soon
-    // as the copy has opened, so typing keeps going to their document.
-    let (remember, restore) = if opts.background {
-        (
-            "set prevWin to missing value\n    try\n        set prevWin to id of front window\n    end try\n",
-            "\n    if prevWin is not missing value then\n        try\n            set index of window id prevWin to 1\n        end try\n    end if",
-        )
-    } else {
-        ("", "")
-    };
     let opened = osascript(&format!(
         r#"tell application id "{PAGES_ID}"
-    {remember}set d to open (POSIX file {dest}){restore}
+    set d to open (POSIX file {dest})
     delay 0.5
     if not (document body of d) then error "This is a page-layout document; only word-processing documents have body text."
     return (id of d) & linefeed & (body text of d)
@@ -280,7 +267,7 @@ end tell"#,
     }
     edits.sort_by_key(|e| std::cmp::Reverse(e.start)); // back to front keeps indices valid
 
-    osascript(&edit_script(doc_id, &edits, opts.background))?;
+    osascript(&edit_script(doc_id, &edits))?;
 
     Ok(Report {
         output: dest,
@@ -291,7 +278,7 @@ end tell"#,
     })
 }
 
-fn edit_script(doc_id: &str, edits: &[Edit], close: bool) -> String {
+fn edit_script(doc_id: &str, edits: &[Edit]) -> String {
     let mut s = String::from(
         r#"use framework "AppKit"
 use scripting additions
@@ -338,137 +325,95 @@ end variantOf
             offset += n;
         }
     }
-    s.push_str("    end tell\n    save d\n");
-    if close {
-        s.push_str("    close d saving no\n");
-    }
-    s.push_str("end tell\nreturn \"ok\"\n");
+    s.push_str("    end tell\n    save d\nend tell\nreturn \"ok\"\n");
     s
-}
-
-// ---------------------------------------------------------------------------
-// Re-format on save
-
-/// What a save changes on disk: newest modification time and total size of the
-/// document (a single file, or every file inside a package directory).
-/// `None` while the document is missing (e.g. mid-way through an atomic save).
-pub fn fingerprint(path: &Path) -> Option<(SystemTime, u64)> {
-    fn walk(p: &Path, acc: &mut (SystemTime, u64)) -> std::io::Result<()> {
-        let md = std::fs::symlink_metadata(p)?;
-        acc.0 = acc.0.max(md.modified()?);
-        if md.is_dir() {
-            for e in std::fs::read_dir(p)? {
-                walk(&e?.path(), acc)?;
-            }
-        } else {
-            acc.1 += md.len();
-        }
-        Ok(())
-    }
-    let mut acc = (SystemTime::UNIX_EPOCH, 0);
-    walk(path, &mut acc).ok().map(|()| acc)
-}
-
-/// Detects finished saves of a document by polling [`fingerprint`]. A change is
-/// reported once the document has stopped changing for [`SaveWatcher::SETTLE`], so a
-/// save that writes several files (or Pages' autosave) triggers one run, not many.
-pub struct SaveWatcher {
-    pub path: PathBuf,
-    seen: Option<(SystemTime, u64)>,
-    candidate: Option<((SystemTime, u64), Instant)>,
-    /// A finished save not yet acted on (waiting for the user to be idle).
-    pending: bool,
-}
-
-impl SaveWatcher {
-    pub const SETTLE: Duration = Duration::from_millis(1500);
-
-    /// Start watching; the document as it is now counts as already handled.
-    pub fn new(path: &Path) -> Self {
-        Self { path: path.to_path_buf(), seen: fingerprint(path), candidate: None, pending: false }
-    }
-
-    /// Call periodically. True when a save has finished and the user is idle
-    /// (`idle`, see [`user_is_idle`]); a save made while busy waits for idleness.
-    /// Pages autosaves in place while you type, so without the idle gate the copy
-    /// would be opened in the middle of typing.
-    pub fn due(&mut self, now: Instant, idle: bool) -> bool {
-        if self.poll(now) {
-            self.pending = true;
-        }
-        if self.pending && idle {
-            self.pending = false;
-            return true;
-        }
-        false
-    }
-
-    /// True when a save has finished since the last true (no idle gate).
-    pub fn poll(&mut self, now: Instant) -> bool {
-        let Some(fp) = fingerprint(&self.path) else {
-            self.candidate = None;
-            return false;
-        };
-        if Some(fp) == self.seen {
-            self.candidate = None;
-            return false;
-        }
-        match self.candidate {
-            Some((c, since)) if c == fp => {
-                if now.duration_since(since) >= Self::SETTLE {
-                    self.seen = Some(fp);
-                    self.candidate = None;
-                    return true;
-                }
-            }
-            _ => self.candidate = Some((fp, now)),
-        }
-        false
-    }
-}
-
-/// How long to wait after the last keystroke or mouse move before re-formatting.
-pub const IDLE_BEFORE_REFORMAT: Duration = Duration::from_secs(3);
-
-/// Time since the last keyboard/mouse input (macOS `HIDIdleTime`).
-pub fn user_idle_time() -> Option<Duration> {
-    let out = Command::new("/usr/sbin/ioreg").args(["-c", "IOHIDSystem", "-d", "4"]).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let line = text.lines().find(|l| l.contains("\"HIDIdleTime\""))?;
-    let ns: u64 = line.rsplit('=').next()?.trim().parse().ok()?;
-    Some(Duration::from_nanos(ns))
-}
-
-/// The user has not typed or moved the mouse for [`IDLE_BEFORE_REFORMAT`].
-/// If the idle time cannot be read, assume idle rather than never running.
-pub fn user_is_idle() -> bool {
-    user_idle_time().is_none_or(|d| d >= IDLE_BEFORE_REFORMAT)
 }
 
 // ---------------------------------------------------------------------------
 // Quick Action (Services menu)
 
 pub const QUICK_ACTION_NAME: &str = "Polyref – Insert Citation";
+pub const FORMAT_ACTION_NAME: &str = "Polyref – Format Document";
 
-pub fn quick_action_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_default()
-        .join("Library/Services")
-        .join(format!("{QUICK_ACTION_NAME}.workflow"))
+pub fn quick_action_path(name: &str) -> PathBuf {
+    dirs::home_dir().unwrap_or_default().join("Library/Services").join(format!("{name}.workflow"))
 }
 
-/// Install a Services-menu Quick Action for Pages that runs
-/// `<picker> --pick` and inserts its output at the cursor.
-pub fn install_quick_action(picker: &Path) -> Result<PathBuf> {
-    let wf = quick_action_path();
+/// Install Pages' Services-menu items: *Insert Citation* runs `<app> --pick` and
+/// inserts its output at the cursor; *Format Document* runs `<app> --format-front`.
+pub fn install_quick_action(app: &Path) -> Result<Vec<PathBuf>> {
+    let exe = shell_quote(&app.display().to_string());
+    let paths = vec![
+        install_service(QUICK_ACTION_NAME, &format!("{exe} --pick"), true)?,
+        install_service(FORMAT_ACTION_NAME, &format!("{exe} --format-front"), false)?,
+    ];
+    // Ask the services daemon to pick up the new items.
+    let _ = Command::new("/System/Library/CoreServices/pbs").arg("-update").status();
+    Ok(paths)
+}
+
+fn service_plists(name: &str, command: &str, returns_text: bool) -> (String, String) {
+    let (returns, output) = if returns_text {
+        (SERVICE_RETURNS_TEXT, "com.apple.Automator.text")
+    } else {
+        ("", "com.apple.Automator.nothing")
+    };
+    (
+        SERVICE_INFO_PLIST.replace("{NAME}", &xml_escape(name)).replace("{RETURNS}", returns),
+        WORKFLOW_PLIST.replace("{COMMAND}", &xml_escape(command)).replace("{OUTPUT}", output),
+    )
+}
+
+fn install_service(name: &str, command: &str, returns_text: bool) -> Result<PathBuf> {
+    let wf = quick_action_path(name);
     let contents = wf.join("Contents");
     std::fs::create_dir_all(&contents)?;
-    let command = format!("{} --pick", shell_quote(&picker.display().to_string()));
-    std::fs::write(contents.join("Info.plist"), SERVICE_INFO_PLIST.replace("{NAME}", &xml_escape(QUICK_ACTION_NAME)))?;
-    std::fs::write(contents.join("document.wflow"), WORKFLOW_PLIST.replace("{COMMAND}", &xml_escape(&command)))?;
-    // Ask the services daemon to pick up the new item.
-    let _ = Command::new("/System/Library/CoreServices/pbs").arg("-update").status();
+    let (info, flow) = service_plists(name, command, returns_text);
+    std::fs::write(contents.join("Info.plist"), info)?;
+    std::fs::write(contents.join("document.wflow"), flow)?;
     Ok(wf)
+}
+
+/// The document the user is working in, for the *Format Document* service: Pages'
+/// front document, saved first if it has unsaved edits. If the front document is
+/// itself a formatted copy, its original is used instead.
+pub fn front_document() -> Result<PathBuf> {
+    let p = osascript(&format!(
+        r#"tell application id "{PAGES_ID}"
+    if (count of documents) is 0 then error "No Pages document is open."
+    set d to front document
+    set f to file of d
+    if f is missing value then error "Save this document once (File → Save) before formatting it."
+    if modified of d then save d
+    return POSIX path of (f as alias)
+end tell"#
+    ))?;
+    let p = PathBuf::from(p.trim_end_matches('/'));
+    Ok(original_of(&p).unwrap_or(p))
+}
+
+/// "Thesis (formatted).pages" → "Thesis.pages", when that file exists.
+fn original_of(p: &Path) -> Option<PathBuf> {
+    let name = p.file_name()?.to_str()?;
+    let stem = name.strip_suffix(" (formatted).pages")?;
+    let orig = p.with_file_name(format!("{stem}.pages"));
+    orig.exists().then_some(orig)
+}
+
+/// *Format Document* service: format the document the user is in.
+pub fn format_front_document(lib: &Library) -> Result<Report> {
+    let doc = front_document()?;
+    format_document(lib, &doc, &Options { style_id: lib.style_id(), output: None })
+}
+
+/// Show a macOS notification (best effort).
+pub fn notify(title: &str, message: &str) {
+    let _ = osascript(&format!("display notification {} with title {}", as_str(message), as_str(title)));
+}
+
+/// Show an alert and wait for OK (best effort).
+pub fn alert(title: &str, message: &str) {
+    let _ = osascript(&format!("display alert {} message {} as critical", as_str(title), as_str(message)));
 }
 
 fn shell_quote(s: &str) -> String {
@@ -500,15 +445,13 @@ const SERVICE_INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 				<key>NSApplicationIdentifier</key>
 				<string>com.apple.Pages</string>
 			</dict>
-			<key>NSReturnTypes</key>
-			<array>
-				<string>public.utf8-plain-text</string>
-			</array>
-		</dict>
+{RETURNS}		</dict>
 	</array>
 </dict>
 </plist>
 "#;
+
+const SERVICE_RETURNS_TEXT: &str = "\t\t\t<key>NSReturnTypes</key>\n\t\t\t<array>\n\t\t\t\t<string>public.utf8-plain-text</string>\n\t\t\t</array>\n";
 
 const WORKFLOW_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -703,7 +646,7 @@ const WORKFLOW_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 		<key>inputTypeIdentifier</key>
 		<string>com.apple.Automator.nothing</string>
 		<key>outputTypeIdentifier</key>
-		<string>com.apple.Automator.text</string>
+		<string>{OUTPUT}</string>
 		<key>presentationMode</key>
 		<integer>11</integer>
 		<key>processesInput</key>
@@ -713,7 +656,7 @@ const WORKFLOW_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 		<key>serviceInputTypeIdentifier</key>
 		<string>com.apple.Automator.nothing</string>
 		<key>serviceOutputTypeIdentifier</key>
-		<string>com.apple.Automator.text</string>
+		<string>{OUTPUT}</string>
 		<key>serviceProcessesInput</key>
 		<false/>
 		<key>systemImageName</key>
@@ -753,58 +696,34 @@ mod tests {
     }
 
     #[test]
+    fn formatted_copy_maps_to_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let orig = dir.path().join("Thesis.pages");
+        let copy = dir.path().join("Thesis (formatted).pages");
+        assert_eq!(original_of(&copy), None, "original missing");
+        std::fs::write(&orig, "").unwrap();
+        assert_eq!(original_of(&copy), Some(orig.clone()));
+        assert_eq!(original_of(&orig), None);
+    }
+
+    #[test]
     fn workflow_is_valid_plist() {
-        for p in [WORKFLOW_PLIST.replace("{COMMAND}", "x"), SERVICE_INFO_PLIST.replace("{NAME}", "y")] {
+        let (a, b) = service_plists("n", "x", true);
+        let (c, d) = service_plists("n", "x", false);
+        assert!(a.contains("NSReturnTypes") && !c.contains("NSReturnTypes"));
+        assert!(b.contains("Automator.text") && d.contains("Automator.nothing") && !d.contains("Automator.text"));
+        let dir = tempfile::tempdir().unwrap();
+        for (i, p) in [&a, &b, &c, &d].into_iter().enumerate() {
+            let f = dir.path().join(format!("{i}.plist"));
+            std::fs::write(&f, p).unwrap();
+            let lint = Command::new("/usr/bin/plutil").arg("-lint").arg(&f).output().unwrap();
+            assert!(lint.status.success(), "{}", String::from_utf8_lossy(&lint.stdout));
+        }
+        for p in [a, b, c, d] {
+            assert!(!p.contains('{'), "unfilled template field");
             assert!(p.starts_with("<?xml") && p.trim_end().ends_with("</plist>"));
             assert_eq!(p.matches("<dict>").count(), p.matches("</dict>").count());
             assert_eq!(p.matches("<array>").count(), p.matches("</array>").count());
         }
-    }
-
-    #[test]
-    fn save_watcher_debounces() {
-        use std::time::{Duration, Instant, SystemTime};
-        let dir = tempfile::tempdir().unwrap();
-        let bump = |p: &std::path::Path, secs: u64, body: &str| {
-            std::fs::write(p, body).unwrap();
-            let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + secs);
-            std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
-        };
-
-        // Single-file document.
-        let doc = dir.path().join("a.pages");
-        bump(&doc, 0, "v0");
-        let mut w = SaveWatcher::new(&doc);
-        let t0 = Instant::now();
-        assert!(!w.poll(t0), "unchanged");
-        bump(&doc, 10, "v1");
-        assert!(!w.poll(t0), "change seen, not settled yet");
-        bump(&doc, 11, "v1+"); // still being written
-        assert!(!w.poll(t0 + Duration::from_secs(1)));
-        assert!(!w.poll(t0 + Duration::from_secs(2)), "settle restarts after a new change");
-        assert!(w.poll(t0 + Duration::from_secs(3)), "settled");
-        assert!(!w.poll(t0 + Duration::from_secs(9)), "reported once");
-
-        // Missing document (atomic save in progress) is not a change.
-        std::fs::remove_file(&doc).unwrap();
-        assert!(!w.poll(t0 + Duration::from_secs(10)));
-
-        // Package document: a file inside changes.
-        let pkg = dir.path().join("b.pages");
-        std::fs::create_dir_all(pkg.join("Data")).unwrap();
-        bump(&pkg.join("Index.zip"), 0, "x");
-        let mut w = SaveWatcher::new(&pkg);
-        bump(&pkg.join("Data/img.png"), 20, "png");
-        assert!(!w.poll(t0));
-        assert!(w.poll(t0 + Duration::from_secs(2)));
-
-        // Idle gate: a settled save waits until the user is idle, then fires once.
-        bump(&pkg.join("Data/img.png"), 30, "png2");
-        assert!(!w.due(t0, false));
-        assert!(!w.due(t0 + Duration::from_secs(2), false), "busy typing: held back");
-        assert!(!w.due(t0 + Duration::from_secs(5), false));
-        assert!(w.due(t0 + Duration::from_secs(6), true), "idle: runs");
-        assert!(!w.due(t0 + Duration::from_secs(7), true), "once");
-        assert!(super::user_idle_time().is_some(), "HIDIdleTime readable");
     }
 }

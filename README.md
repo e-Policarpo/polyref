@@ -93,20 +93,18 @@ author–year citations and the formatted reference list (italics and bold kept)
 original keeps its placeholders, so you can keep writing and re-format, or switch
 style, at any time. Unknown keys stay visible as `{@key}`.
 
-**Re-format on save**: **Pages ▾ → Re-format on save…** (or
-`polyref pages watch Thesis.pages`) keeps the formatted copy up to date: every time the
-document is saved, Polyref re-formats it, renumbering and rebuilding the reference list.
-Pages also autosaves while you write, so this runs then too. To keep your typing
-from landing in the copy, a run waits until you have not touched the keyboard or mouse
-for 3 seconds. The copy opens briefly, focus returns to your window, and the copy is
-closed again. Treat the formatted copy as output: if it is open when a run starts it
-is closed without saving. In the app, watching lasts while Polyref is open; stop it
-from the same menu.
+**Services menu**: **Pages ▾ → Install Polyref in Pages’ Services menu…** adds two
+items under *Pages → Services*:
 
-**Inserting while you write**: **Pages ▾ → Install “Insert Citation” in Pages…** adds
-*Pages → Services → Polyref – Insert Citation*. It opens a small picker; Enter inserts
-the placeholder (or a formatted citation / full reference) at the cursor. Give it a
-keyboard shortcut in *System Settings → Keyboard → Keyboard Shortcuts → Services → Text*.
+- **Polyref – Insert Citation** opens a small picker; Enter inserts the placeholder (or
+  a formatted citation / full reference) at the cursor.
+- **Polyref – Format Document** formats the document you are in, without opening
+  Polyref: it saves the document if it has unsaved edits, writes
+  `Name (formatted).pages` and reports the result in a notification. Run from a
+  formatted copy, it re-formats that copy's original.
+
+Give them keyboard shortcuts in *System Settings → Keyboard → Keyboard Shortcuts →
+Services*. After updating Polyref, install the items again so they point at the new app.
 In the main window, **Cite ▾** and **Copy citation / Copy references** copy rich text
 you can paste into Pages, Keynote, Mail, etc.
 
@@ -149,7 +147,6 @@ polyref styles "phys rev"         # find a style or journal
 polyref style "journal:Nano Letters"   # set the library's style
 polyref cite ando2013topological abbott2016observation [--html]
 polyref pages format Thesis.pages [--style american-physics-society]
-polyref pages watch Thesis.pages     # re-format after every save; Ctrl-C to stop
 polyref pages install-quick-action
 ```
 

@@ -14,7 +14,7 @@ OUT=target/Polyref-$VERSION-$ARCH.pkg
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 mkdir "$WORK/root"
-cp -R "target/bundle/$ARCH/Polyref.app" "$WORK/root/"
+cp -R "target/bundle.noindex/$ARCH/Polyref.app" "$WORK/root/"
 
 # Never relocate: otherwise Installer may "update" some other copy of the app
 # with the same bundle id (e.g. a build folder) instead of /Applications.

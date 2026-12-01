@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build Polyref.app (release) into target/bundle/<arch>/.
+# Build Polyref.app (release) into target/bundle.noindex/<arch>/.
 # Usage: scripts/bundle-macos.sh [install-dir]   e.g. scripts/bundle-macos.sh /Applications
 #
 # Architecture: main builds x86_64 (runs under Rosetta on Apple Silicon); the
@@ -16,7 +16,9 @@ esac
 
 cargo build --release --bin polyref-gui --target "$TARGET"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-APP=target/bundle/$ARCH/Polyref.app
+# ".noindex" keeps Spotlight out, and the build copy is unregistered below, so
+# only the installed app shows up in Launchpad, Spotlight and "Open With".
+APP=target/bundle.noindex/$ARCH/Polyref.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
@@ -40,6 +42,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$APP" >/dev/null 2>&1 || true
 echo "built $APP ($ARCH)"
 if [ $# -ge 1 ]; then
   mkdir -p "$1"

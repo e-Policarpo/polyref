@@ -22,6 +22,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
+use std::time::{Duration, Instant, SystemTime};
 use unicode_segmentation::UnicodeSegmentation;
 
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{@([^{}\r\n]+)\}").unwrap());
@@ -148,6 +149,10 @@ pub struct Options {
     pub style_id: String,
     /// Where to write; default "<name> (formatted).pages" next to the source.
     pub output: Option<PathBuf>,
+    /// Unattended run (re-format on save): format whatever is saved on disk even if
+    /// the original has newer unsaved edits, give the window focus back right after
+    /// opening the copy, and close the copy when done.
+    pub background: bool,
 }
 
 #[derive(Debug)]
@@ -201,7 +206,7 @@ end tell"#,
         src = posix(&src),
         dest = posix(&dest),
     ))?;
-    if state == "modified" {
+    if state == "modified" && !opts.background {
         bail!("{} has unsaved changes in Pages; save it first", src.display());
     }
 
@@ -211,9 +216,19 @@ end tell"#,
     copy_recursively(&src, &dest).with_context(|| format!("copying to {}", dest.display()))?;
 
     // Open the copy and read its body text.
+    // In background mode, note the window the user is in and raise it again as soon
+    // as the copy has opened, so typing keeps going to their document.
+    let (remember, restore) = if opts.background {
+        (
+            "set prevWin to missing value\n    try\n        set prevWin to id of front window\n    end try\n",
+            "\n    if prevWin is not missing value then\n        try\n            set index of window id prevWin to 1\n        end try\n    end if",
+        )
+    } else {
+        ("", "")
+    };
     let opened = osascript(&format!(
         r#"tell application id "{PAGES_ID}"
-    set d to open (POSIX file {dest})
+    {remember}set d to open (POSIX file {dest}){restore}
     delay 0.5
     if not (document body of d) then error "This is a page-layout document; only word-processing documents have body text."
     return (id of d) & linefeed & (body text of d)
@@ -265,7 +280,7 @@ end tell"#,
     }
     edits.sort_by_key(|e| std::cmp::Reverse(e.start)); // back to front keeps indices valid
 
-    osascript(&edit_script(doc_id, &edits))?;
+    osascript(&edit_script(doc_id, &edits, opts.background))?;
 
     Ok(Report {
         output: dest,
@@ -276,7 +291,7 @@ end tell"#,
     })
 }
 
-fn edit_script(doc_id: &str, edits: &[Edit]) -> String {
+fn edit_script(doc_id: &str, edits: &[Edit], close: bool) -> String {
     let mut s = String::from(
         r#"use framework "AppKit"
 use scripting additions
@@ -323,8 +338,111 @@ end variantOf
             offset += n;
         }
     }
-    s.push_str("    end tell\n    save d\nend tell\nreturn \"ok\"\n");
+    s.push_str("    end tell\n    save d\n");
+    if close {
+        s.push_str("    close d saving no\n");
+    }
+    s.push_str("end tell\nreturn \"ok\"\n");
     s
+}
+
+// ---------------------------------------------------------------------------
+// Re-format on save
+
+/// What a save changes on disk: newest modification time and total size of the
+/// document (a single file, or every file inside a package directory).
+/// `None` while the document is missing (e.g. mid-way through an atomic save).
+pub fn fingerprint(path: &Path) -> Option<(SystemTime, u64)> {
+    fn walk(p: &Path, acc: &mut (SystemTime, u64)) -> std::io::Result<()> {
+        let md = std::fs::symlink_metadata(p)?;
+        acc.0 = acc.0.max(md.modified()?);
+        if md.is_dir() {
+            for e in std::fs::read_dir(p)? {
+                walk(&e?.path(), acc)?;
+            }
+        } else {
+            acc.1 += md.len();
+        }
+        Ok(())
+    }
+    let mut acc = (SystemTime::UNIX_EPOCH, 0);
+    walk(path, &mut acc).ok().map(|()| acc)
+}
+
+/// Detects finished saves of a document by polling [`fingerprint`]. A change is
+/// reported once the document has stopped changing for [`SaveWatcher::SETTLE`], so a
+/// save that writes several files (or Pages' autosave) triggers one run, not many.
+pub struct SaveWatcher {
+    pub path: PathBuf,
+    seen: Option<(SystemTime, u64)>,
+    candidate: Option<((SystemTime, u64), Instant)>,
+    /// A finished save not yet acted on (waiting for the user to be idle).
+    pending: bool,
+}
+
+impl SaveWatcher {
+    pub const SETTLE: Duration = Duration::from_millis(1500);
+
+    /// Start watching; the document as it is now counts as already handled.
+    pub fn new(path: &Path) -> Self {
+        Self { path: path.to_path_buf(), seen: fingerprint(path), candidate: None, pending: false }
+    }
+
+    /// Call periodically. True when a save has finished and the user is idle
+    /// (`idle`, see [`user_is_idle`]); a save made while busy waits for idleness.
+    /// Pages autosaves in place while you type, so without the idle gate the copy
+    /// would be opened in the middle of typing.
+    pub fn due(&mut self, now: Instant, idle: bool) -> bool {
+        if self.poll(now) {
+            self.pending = true;
+        }
+        if self.pending && idle {
+            self.pending = false;
+            return true;
+        }
+        false
+    }
+
+    /// True when a save has finished since the last true (no idle gate).
+    pub fn poll(&mut self, now: Instant) -> bool {
+        let Some(fp) = fingerprint(&self.path) else {
+            self.candidate = None;
+            return false;
+        };
+        if Some(fp) == self.seen {
+            self.candidate = None;
+            return false;
+        }
+        match self.candidate {
+            Some((c, since)) if c == fp => {
+                if now.duration_since(since) >= Self::SETTLE {
+                    self.seen = Some(fp);
+                    self.candidate = None;
+                    return true;
+                }
+            }
+            _ => self.candidate = Some((fp, now)),
+        }
+        false
+    }
+}
+
+/// How long to wait after the last keystroke or mouse move before re-formatting.
+pub const IDLE_BEFORE_REFORMAT: Duration = Duration::from_secs(3);
+
+/// Time since the last keyboard/mouse input (macOS `HIDIdleTime`).
+pub fn user_idle_time() -> Option<Duration> {
+    let out = Command::new("/usr/sbin/ioreg").args(["-c", "IOHIDSystem", "-d", "4"]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find(|l| l.contains("\"HIDIdleTime\""))?;
+    let ns: u64 = line.rsplit('=').next()?.trim().parse().ok()?;
+    Some(Duration::from_nanos(ns))
+}
+
+/// The user has not typed or moved the mouse for [`IDLE_BEFORE_REFORMAT`].
+/// If the idle time cannot be read, assume idle rather than never running.
+pub fn user_is_idle() -> bool {
+    user_idle_time().is_none_or(|d| d >= IDLE_BEFORE_REFORMAT)
 }
 
 // ---------------------------------------------------------------------------
@@ -641,5 +759,52 @@ mod tests {
             assert_eq!(p.matches("<dict>").count(), p.matches("</dict>").count());
             assert_eq!(p.matches("<array>").count(), p.matches("</array>").count());
         }
+    }
+
+    #[test]
+    fn save_watcher_debounces() {
+        use std::time::{Duration, Instant, SystemTime};
+        let dir = tempfile::tempdir().unwrap();
+        let bump = |p: &std::path::Path, secs: u64, body: &str| {
+            std::fs::write(p, body).unwrap();
+            let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + secs);
+            std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+        };
+
+        // Single-file document.
+        let doc = dir.path().join("a.pages");
+        bump(&doc, 0, "v0");
+        let mut w = SaveWatcher::new(&doc);
+        let t0 = Instant::now();
+        assert!(!w.poll(t0), "unchanged");
+        bump(&doc, 10, "v1");
+        assert!(!w.poll(t0), "change seen, not settled yet");
+        bump(&doc, 11, "v1+"); // still being written
+        assert!(!w.poll(t0 + Duration::from_secs(1)));
+        assert!(!w.poll(t0 + Duration::from_secs(2)), "settle restarts after a new change");
+        assert!(w.poll(t0 + Duration::from_secs(3)), "settled");
+        assert!(!w.poll(t0 + Duration::from_secs(9)), "reported once");
+
+        // Missing document (atomic save in progress) is not a change.
+        std::fs::remove_file(&doc).unwrap();
+        assert!(!w.poll(t0 + Duration::from_secs(10)));
+
+        // Package document: a file inside changes.
+        let pkg = dir.path().join("b.pages");
+        std::fs::create_dir_all(pkg.join("Data")).unwrap();
+        bump(&pkg.join("Index.zip"), 0, "x");
+        let mut w = SaveWatcher::new(&pkg);
+        bump(&pkg.join("Data/img.png"), 20, "png");
+        assert!(!w.poll(t0));
+        assert!(w.poll(t0 + Duration::from_secs(2)));
+
+        // Idle gate: a settled save waits until the user is idle, then fires once.
+        bump(&pkg.join("Data/img.png"), 30, "png2");
+        assert!(!w.due(t0, false));
+        assert!(!w.due(t0 + Duration::from_secs(2), false), "busy typing: held back");
+        assert!(!w.due(t0 + Duration::from_secs(5), false));
+        assert!(w.due(t0 + Duration::from_secs(6), true), "idle: runs");
+        assert!(!w.due(t0 + Duration::from_secs(7), true), "once");
+        assert!(super::user_idle_time().is_some(), "HIDIdleTime readable");
     }
 }

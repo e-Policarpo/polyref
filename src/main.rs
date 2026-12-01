@@ -121,6 +121,16 @@ enum PagesCommand {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// Re-format a Pages document every time it is saved (runs until Ctrl-C)
+    Watch {
+        document: PathBuf,
+        /// Style id (default: the library's style, re-read on every run)
+        #[arg(short, long)]
+        style: Option<String>,
+        /// Output document [default: "<name> (formatted).pages"]
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
     /// Add "Polyref – Insert Citation" to Pages' Services menu
     InstallQuickAction {
         /// Polyref app executable that provides the picker
@@ -299,7 +309,7 @@ fn run() -> Result<()> {
         }
         Command::Pages { command } => match command {
             PagesCommand::Format { document, style, output } => {
-                let opts = polyref::pages::Options { style_id: style.unwrap_or_else(|| lib.style_id()), output };
+                let opts = polyref::pages::Options { style_id: style.unwrap_or_else(|| lib.style_id()), output, background: false };
                 eprintln!("formatting with {} …", polyref::cite::style_name(&opts.style_id));
                 let r = polyref::pages::format_document(&lib, &document, &opts)?;
                 println!("wrote {}", r.output.display());
@@ -307,6 +317,36 @@ fn run() -> Result<()> {
                     if r.bibliography_placed { "" } else { " (no {@bibliography} placeholder: reference list not inserted)" });
                 if !r.missing.is_empty() {
                     println!("not in library (left as placeholders): {}", r.missing.join(", "));
+                }
+            }
+            PagesCommand::Watch { document, style, output } => {
+                if !document.exists() {
+                    bail!("{} not found", document.display());
+                }
+                let mut watcher = polyref::pages::SaveWatcher::new(&document);
+                eprintln!("watching {} — re-formats after every save; Ctrl-C to stop", document.display());
+                let mut run = true; // bring the copy up to date once at start
+                loop {
+                    if run {
+                        if lib.changed_on_disk() {
+                            lib.reload()?;
+                        }
+                        let opts = polyref::pages::Options {
+                            style_id: style.clone().unwrap_or_else(|| lib.style_id()),
+                            output: output.clone(),
+                            background: true,
+                        };
+                        let now = chrono::Local::now().format("%H:%M:%S");
+                        match polyref::pages::format_document(&lib, &document, &opts) {
+                            Ok(r) => {
+                                let missing = if r.missing.is_empty() { String::new() } else { format!("; not in library: {}", r.missing.join(", ")) };
+                                println!("{now}  {} citations, {} references → {}{missing}", r.citations, r.references, r.output.display());
+                            }
+                            Err(e) => eprintln!("{now}  error: {e:#}"),
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    run = watcher.due(std::time::Instant::now(), polyref::pages::user_is_idle());
                 }
             }
             PagesCommand::InstallQuickAction { picker } => {

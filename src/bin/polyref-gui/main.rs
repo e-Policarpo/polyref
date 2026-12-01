@@ -14,7 +14,9 @@ use polyref::library::{self, Library};
 use polyref::resolve::{self, Resolved};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const ENTRY_KINDS: &[&str] = &[
@@ -102,9 +104,17 @@ struct App {
 
     catalog: Vec<StyleInfo>,
     style_filter: String,
-    pages_tx: Sender<Result<pages::Report, String>>,
-    pages_rx: Receiver<Result<pages::Report, String>>,
+    /// (automatic re-format on save?, result)
+    pages_tx: Sender<(bool, Result<pages::Report, String>)>,
+    pages_rx: Receiver<(bool, Result<pages::Report, String>)>,
     pages_busy: bool,
+    /// Documents re-formatted whenever they are saved (while the app is open).
+    /// Polled by a background thread, so it works while the window is hidden.
+    pages_watch: Arc<Mutex<Vec<pages::SaveWatcher>>>,
+    /// Held during any Pages run so manual and automatic runs never overlap.
+    pages_lock: Arc<Mutex<()>>,
+    /// An automatic re-format is running right now.
+    pages_bg_busy: Arc<AtomicBool>,
 
     update: UpdateState,
     update_tx: Sender<UpdateMsg>,
@@ -153,6 +163,42 @@ impl App {
         };
 
         let (pages_tx, pages_rx) = channel();
+        let pages_watch: Arc<Mutex<Vec<pages::SaveWatcher>>> = Default::default();
+        let pages_lock: Arc<Mutex<()>> = Default::default();
+        let pages_bg_busy: Arc<AtomicBool> = Default::default();
+        {
+            // Re-format on save. Re-reads the library from disk on every run so it
+            // picks up new entries and the current citation style.
+            let (watch, lock, busy, tx) = (pages_watch.clone(), pages_lock.clone(), pages_bg_busy.clone(), pages_tx.clone());
+            let (ctx, lib_path) = (cc.egui_ctx.clone(), path.clone());
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(500));
+                let now = std::time::Instant::now();
+                let mut watch_list = watch.lock().unwrap();
+                if watch_list.is_empty() {
+                    continue;
+                }
+                let idle = pages::user_is_idle();
+                let saved: Vec<PathBuf> =
+                    watch_list.iter_mut().filter_map(|w| w.due(now, idle).then(|| w.path.clone())).collect();
+                drop(watch_list);
+                for doc in saved {
+                    if !watch.lock().unwrap().iter().any(|w| w.path == doc) {
+                        continue; // stopped meanwhile
+                    }
+                    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    busy.store(true, Ordering::Relaxed);
+                    ctx.request_repaint();
+                    let r = Library::open(&lib_path).and_then(|lib| {
+                        let opts = pages::Options { style_id: lib.style_id(), output: None, background: true };
+                        pages::format_document(&lib, &doc, &opts)
+                    });
+                    busy.store(false, Ordering::Relaxed);
+                    let _ = tx.send((true, r.map_err(|e| format!("{}: {e:#}", doc.display()))));
+                    ctx.request_repaint();
+                }
+            });
+        }
 
         // Startup update check. Offline or any error: silently carry on.
         let (update_tx, update_rx) = channel();
@@ -192,6 +238,9 @@ impl App {
             pages_tx,
             pages_rx,
             pages_busy: false,
+            pages_watch,
+            pages_lock,
+            pages_bg_busy,
             update: UpdateState::Idle,
             update_tx,
             update_rx,
@@ -496,7 +545,42 @@ impl App {
             {
                 ui.close();
                 if let Some(doc) = rfd::FileDialog::new().set_title("Format Pages document").add_filter("Pages", &["pages"]).pick_file() {
-                    self.start_pages_format(doc);
+                    self.start_pages_format(doc, false);
+                }
+            }
+            if ui
+                .add_enabled(!self.pages_busy, egui::Button::new("Re-format on save…"))
+                .on_hover_text("Keeps “Name (formatted).pages” up to date: re-formats every time you save the document, while Polyref is open")
+                .clicked()
+            {
+                ui.close();
+                if let Some(doc) = rfd::FileDialog::new().set_title("Re-format on save").add_filter("Pages", &["pages"]).pick_file() {
+                    let mut watch = self.pages_watch.lock().unwrap();
+                    if watch.iter().any(|w| w.path == doc) {
+                        drop(watch);
+                        self.log(Level::Info, format!("already watching {}", short_name(&doc.to_string_lossy())));
+                    } else {
+                        watch.push(pages::SaveWatcher::new(&doc));
+                        drop(watch);
+                        self.log(Level::Info, format!("re-formatting {} on every save", short_name(&doc.to_string_lossy())));
+                        self.start_pages_format(doc, true); // bring the copy up to date now
+                    }
+                }
+            }
+            let watched: Vec<PathBuf> = self.pages_watch.lock().unwrap().iter().map(|w| w.path.clone()).collect();
+            if !watched.is_empty() {
+                ui.separator();
+                ui.label(RichText::new("RE-FORMATTING ON SAVE").small().weak());
+                let mut stop = None;
+                for path in &watched {
+                    let name = short_name(&path.to_string_lossy());
+                    if ui.button(format!("{name}  ✕")).on_hover_text(format!("Stop watching {}", path.display())).clicked() {
+                        stop = Some(path.clone());
+                    }
+                }
+                if let Some(p) = stop {
+                    self.pages_watch.lock().unwrap().retain(|w| w.path != p);
+                    self.log(Level::Info, format!("stopped watching {}", short_name(&p.to_string_lossy())));
                 }
             }
             if ui.button("Install “Insert Citation” in Pages…").clicked() {
@@ -506,27 +590,38 @@ impl App {
             ui.separator();
             ui.weak("While writing, type {@key} (or {@a; @b}) for citations\nand {@bibliography} where the list goes.");
         });
-        if self.pages_busy {
+        let n = self.pages_watch.lock().unwrap().len();
+        if self.pages_busy || self.pages_bg_busy.load(Ordering::Relaxed) {
             ui.spinner();
             ui.label("formatting in Pages…");
+        } else if n > 0 {
+            ui.weak(format!("↻ re-formatting {n} document{} on save", if n == 1 { "" } else { "s" }));
         }
     }
 
-    fn start_pages_format(&mut self, doc: PathBuf) {
+    fn start_pages_format(&mut self, doc: PathBuf, background: bool) {
         let lib = self.lib.clone();
-        let opts = pages::Options { style_id: lib.style_id(), output: None };
+        let opts = pages::Options { style_id: lib.style_id(), output: None, background };
         let tx = self.pages_tx.clone();
+        let lock = self.pages_lock.clone();
         self.pages_busy = true;
-        self.log(Level::Info, format!("formatting {} with {} …", doc.display(), polyref::cite::style_name(&opts.style_id)));
+        if !background {
+            self.log(Level::Info, format!("formatting {} with {} …", doc.display(), polyref::cite::style_name(&opts.style_id)));
+        }
         std::thread::spawn(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             let r = pages::format_document(&lib, &doc, &opts).map_err(|e| format!("{e:#}"));
-            let _ = tx.send(r);
+            let _ = tx.send((false, r));
         });
     }
 
     fn drain_pages(&mut self) {
-        while let Ok(r) = self.pages_rx.try_recv() {
-            self.pages_busy = false;
+        // `auto`: sent by the re-format-on-save thread; only problems open the log.
+        while let Ok((auto, r)) = self.pages_rx.try_recv() {
+            if !auto {
+                self.pages_busy = false;
+            }
+            let mut problem = false;
             match r {
                 Ok(rep) => {
                     self.log(
@@ -537,12 +632,18 @@ impl App {
                         self.log(Level::Warn, "no {@bibliography} placeholder found, so no reference list was inserted");
                     }
                     if !rep.missing.is_empty() {
+                        problem = true;
                         self.log(Level::Warn, format!("not in library (left as placeholders): {}", rep.missing.join(", ")));
                     }
                 }
-                Err(e) => self.log(Level::Error, e),
+                Err(e) => {
+                    problem = true;
+                    self.log(Level::Error, e);
+                }
             }
-            self.show_log = true;
+            if !auto || problem {
+                self.show_log = true;
+            }
         }
     }
 

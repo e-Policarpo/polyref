@@ -30,6 +30,7 @@ mod pick;
 use cite_ui::CiteKind;
 use polyref::cite::StyleInfo;
 use polyref::pages;
+use polyref::update;
 
 fn main() -> eframe::Result {
     if std::env::args().any(|a| a == "--pick") {
@@ -103,6 +104,24 @@ struct App {
     pages_tx: Sender<Result<pages::Report, String>>,
     pages_rx: Receiver<Result<pages::Report, String>>,
     pages_busy: bool,
+
+    update: UpdateState,
+    update_tx: Sender<UpdateMsg>,
+    update_rx: Receiver<UpdateMsg>,
+}
+
+enum UpdateMsg {
+    Available(update::Release),
+    Progress(f32),
+    Downloaded(PathBuf),
+    Failed(String),
+}
+
+enum UpdateState {
+    Idle,
+    Offer(update::Release),
+    Downloading(update::Release, f32),
+    Failed(update::Release, String),
 }
 
 impl App {
@@ -133,6 +152,22 @@ impl App {
         };
 
         let (pages_tx, pages_rx) = channel();
+
+        // Startup update check. Offline or any error: silently carry on.
+        let (update_tx, update_rx) = channel();
+        if std::env::var_os("POLYREF_NO_UPDATE_CHECK").is_none() {
+            let tx = update_tx.clone();
+            let ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || match update::check() {
+                Ok(Some(rel)) if !update::is_skipped(&rel.version) => {
+                    let _ = tx.send(UpdateMsg::Available(rel));
+                    ctx.request_repaint();
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("update check skipped: {e:#}"),
+            });
+        }
+
         Self {
             lib,
             load_error,
@@ -156,6 +191,111 @@ impl App {
             pages_tx,
             pages_rx,
             pages_busy: false,
+            update: UpdateState::Idle,
+            update_tx,
+            update_rx,
+        }
+    }
+
+    fn drain_update(&mut self, ctx: &egui::Context) {
+        while let Ok(msg) = self.update_rx.try_recv() {
+            let state = std::mem::replace(&mut self.update, UpdateState::Idle);
+            self.update = match (msg, state) {
+                (UpdateMsg::Available(rel), _) => UpdateState::Offer(rel),
+                (UpdateMsg::Progress(p), UpdateState::Downloading(rel, _)) => UpdateState::Downloading(rel, p),
+                (UpdateMsg::Downloaded(pkg), UpdateState::Downloading(rel, _)) => match update::launch_installer(&pkg) {
+                    // Quit so Installer can replace the app.
+                    Ok(()) => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        UpdateState::Idle
+                    }
+                    Err(e) => UpdateState::Failed(rel, format!("{e:#}")),
+                },
+                (UpdateMsg::Failed(e), UpdateState::Downloading(rel, _)) => UpdateState::Failed(rel, e),
+                (_, s) => s,
+            };
+        }
+    }
+
+    fn start_update(&mut self, ctx: &egui::Context, rel: update::Release) {
+        let tx = self.update_tx.clone();
+        let ctx = ctx.clone();
+        let r = rel.clone();
+        std::thread::spawn(move || {
+            let mut last = 0.0f32;
+            let res = update::download(&r, |p| {
+                if p - last >= 0.01 {
+                    last = p;
+                    let _ = tx.send(UpdateMsg::Progress(p));
+                    ctx.request_repaint();
+                }
+            });
+            let _ = tx.send(match res {
+                Ok(pkg) => UpdateMsg::Downloaded(pkg),
+                Err(e) => UpdateMsg::Failed(format!("{e:#}")),
+            });
+            ctx.request_repaint();
+        });
+        self.update = UpdateState::Downloading(rel, 0.0);
+    }
+
+    fn update_dialog(&mut self, ctx: &egui::Context) {
+        let rel = match &self.update {
+            UpdateState::Idle => return,
+            UpdateState::Offer(r) | UpdateState::Downloading(r, _) | UpdateState::Failed(r, _) => r.clone(),
+        };
+        enum Choice {
+            Update,
+            Later,
+            Skip,
+        }
+        let mut choice = None;
+        egui::Modal::new(egui::Id::unique("polyref-update")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.heading(format!("Polyref {} is available", rel.version));
+            ui.label(format!("You have version {}.", update::CURRENT_VERSION));
+            if !rel.notes.is_empty() {
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                    ui.label(&rel.notes);
+                });
+            }
+            ui.hyperlink_to("Release page", &rel.page);
+            ui.add_space(8.0);
+            match &self.update {
+                UpdateState::Downloading(_, p) => {
+                    ui.add(egui::ProgressBar::new(*p).show_percentage().text(format!("Downloading {}…", rel.asset_name)));
+                }
+                state => {
+                    if let UpdateState::Failed(_, e) = state {
+                        ui.label(RichText::new(format!("Update failed: {e}")).color(level_color(Level::Error)));
+                    }
+                    ui.weak("Updating downloads the installer and opens it; Polyref closes so it can be replaced. Your library is kept.");
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new("Update").strong()).clicked() {
+                            choice = Some(Choice::Update);
+                        }
+                        if ui.button("Keep current version").clicked() {
+                            choice = Some(Choice::Later);
+                        }
+                        if ui.button("Skip this version").on_hover_text("Don't offer this version again").clicked() {
+                            choice = Some(Choice::Skip);
+                        }
+                    });
+                }
+            }
+        });
+        match choice {
+            Some(Choice::Update) => self.start_update(ctx, rel),
+            Some(Choice::Later) => self.update = UpdateState::Idle,
+            Some(Choice::Skip) => {
+                if let Err(e) = update::skip(&rel.version) {
+                    self.log(Level::Warn, format!("could not remember the skipped version: {e:#}"));
+                }
+                self.update = UpdateState::Idle;
+            }
+            None => {}
         }
     }
 
@@ -963,6 +1103,7 @@ impl eframe::App for App {
         }
         self.drain_results();
         self.drain_pages();
+        self.drain_update(&ctx);
         self.check_disk(ctx.input(|i| i.time));
         ctx.request_repaint_after(Duration::from_secs(2));
 
@@ -980,6 +1121,8 @@ impl eframe::App for App {
         egui::Panel::left("sidebar").default_size(190.0).show(ui, |ui| self.sidebar(ui));
         egui::Panel::right("details").default_size(420.0).min_size(300.0).show(ui, |ui| self.details(ui));
         egui::CentralPanel::default_margins().show(ui, |ui| self.table(ui, &visible));
+
+        self.update_dialog(&ctx);
 
         if hovering {
             let rect = ctx.content_rect();

@@ -19,6 +19,19 @@ The package is not signed by an Apple Developer ID, so macOS blocks it the first
 time: open it, dismiss the warning, then go to **System Settings → Privacy & Security**
 and click **Open Anyway**. It installs `Polyref.app` into `/Applications`.
 
+### Updates
+
+On startup the desktop app asks GitHub for the latest release. Without an
+internet connection (or if GitHub can't be reached) it skips the check silently.
+When a newer version exists, you choose: **Update** downloads the installer for
+your Mac, verifies its SHA-256 checksum against the release and opens it (Polyref
+quits so it can be replaced; the library is kept), **Keep current version** asks
+again next launch, and **Skip this version** stops offering that release. An Intel
+build running under Rosetta is offered the native arm64 package.
+
+Publishing an update = bumping `version` in `Cargo.toml` and attaching both
+`Polyref-<version>-<arch>.pkg` files to a GitHub release tagged `v<version>`.
+
 ### From source
 
 ```sh
@@ -161,12 +174,16 @@ with `a`, `b`, … appended on collisions. Adding a work already in the library
 - `POLYREF_MAILTO` — optional contact address sent in the User-Agent; Crossref
   routes such requests to its faster "polite" pool. Requests are retried with
   backoff when rate-limited.
+- `POLYREF_NO_UPDATE_CHECK` — set to disable the startup update check.
+- `POLYREF_UPDATE_URL` — release JSON to check instead of GitHub (for testing).
 
 ## Development
 
 - `cargo test`: unit tests (no network, no Pages).
 - `cargo run --example pages_smoke -- <library.json> <doc.pages> [style]`: end-to-end
   check of the Pages pass (opens Pages).
+- `POLYREF_UPDATE_URL=… cargo run --example update_check [-- --download]`: exercise the
+  updater against a local release JSON.
 - `scripts/update-styles.py`: refresh the bundled journal table and styles from the CSL
   repository (styles are CC BY-SA 3.0, see `assets/styles/LICENSE.md`).
 

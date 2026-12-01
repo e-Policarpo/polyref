@@ -10,3 +10,4 @@ pub mod cite;
 pub mod pages;
 pub mod pdf;
 pub mod resolve;
+pub mod update;

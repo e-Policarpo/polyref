@@ -36,6 +36,10 @@ fn main() -> eframe::Result {
     if std::env::args().any(|a| a == "--pick") {
         return pick::run();
     }
+    if std::env::args().any(|a| a == "--format-front") {
+        format_front(); // Services → Polyref – Format Document; no window
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Polyref")
@@ -49,6 +53,25 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("Polyref", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}
+
+/// Format Pages' front document and report in a notification (errors in an alert).
+fn format_front() {
+    let result = Library::open(&library::default_path()).and_then(|lib| pages::format_front_document(&lib));
+    match result {
+        Ok(r) => {
+            let mut msg = format!("{} citations, {} references", r.citations, r.references);
+            if !r.bibliography_placed {
+                msg.push_str(" (no {@bibliography} placeholder)");
+            }
+            if !r.missing.is_empty() {
+                msg.push_str(&format!(". Not in library: {}", r.missing.join(", ")));
+            }
+            let name = r.output.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            pages::notify(&format!("Polyref: wrote {name}"), &msg);
+        }
+        Err(e) => pages::alert("Polyref could not format the document", &format!("{e:#}")),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -499,7 +522,11 @@ impl App {
                     self.start_pages_format(doc);
                 }
             }
-            if ui.button("Install “Insert Citation” in Pages…").clicked() {
+            if ui
+                .button("Install Polyref in Pages’ Services menu…")
+                .on_hover_text("Adds “Insert Citation” and “Format Document” to Pages → Services")
+                .clicked()
+            {
                 ui.close();
                 self.install_quick_action();
             }
@@ -552,8 +579,11 @@ impl App {
         let picker = exe.unwrap_or_else(|| PathBuf::from("/Applications/Polyref.app/Contents/MacOS/Polyref"));
         match pages::install_quick_action(&picker) {
             Ok(_) => {
-                self.log(Level::Info, format!("installed. In Pages: Pages menu → Services → {}", pages::QUICK_ACTION_NAME));
-                self.log(Level::Info, "Tip: give it a shortcut in System Settings → Keyboard → Keyboard Shortcuts → Services → Text");
+                self.log(
+                    Level::Info,
+                    format!("installed. In Pages: Pages menu → Services → {} / {}", pages::QUICK_ACTION_NAME, pages::FORMAT_ACTION_NAME),
+                );
+                self.log(Level::Info, "Tip: give them shortcuts in System Settings → Keyboard → Keyboard Shortcuts → Services");
             }
             Err(e) => self.log(Level::Error, format!("{e:#}")),
         }

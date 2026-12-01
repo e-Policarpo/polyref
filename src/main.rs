@@ -121,7 +121,7 @@ enum PagesCommand {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// Add "Polyref – Insert Citation" to Pages' Services menu
+    /// Add "Polyref – Insert Citation" and "Polyref – Format Document" to Pages' Services menu
     InstallQuickAction {
         /// Polyref app executable that provides the picker
         #[arg(long, default_value = "/Applications/Polyref.app/Contents/MacOS/Polyref")]
@@ -313,10 +313,11 @@ fn run() -> Result<()> {
                 if !picker.exists() {
                     bail!("{} not found; install Polyref.app first or pass --picker", picker.display());
                 }
-                let p = polyref::pages::install_quick_action(&picker)?;
-                println!("installed {}", p.display());
-                println!("In Pages: Pages menu → Services → {}.", polyref::pages::QUICK_ACTION_NAME);
-                println!("Give it a shortcut in System Settings → Keyboard → Keyboard Shortcuts → Services → Text.");
+                for p in polyref::pages::install_quick_action(&picker)? {
+                    println!("installed {}", p.display());
+                }
+                println!("In Pages: Pages menu → Services → {} / {}.", polyref::pages::QUICK_ACTION_NAME, polyref::pages::FORMAT_ACTION_NAME);
+                println!("Give them shortcuts in System Settings → Keyboard → Keyboard Shortcuts → Services.");
             }
         },
         Command::Path => println!("{}", lib.path().display()),

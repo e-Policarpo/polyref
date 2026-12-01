@@ -7,8 +7,10 @@
 //! the chosen CSL style and inserts the formatted reference list. The original keeps
 //! its placeholders, so you can re-run with another style at any time.
 //!
-//! **Quick insert.** [`install_quick_action`] adds a Services-menu item to Pages that
-//! opens Polyref's picker and types the chosen placeholder/citation at the cursor.
+//! **Services menu.** [`install_quick_action`] adds two items to Pages' Services menu:
+//! *Insert Citation* opens Polyref's picker and types the chosen placeholder/citation
+//! at the cursor; *Format Document* runs [`format_front_document`] on the document
+//! you are in.
 //!
 //! Pages is driven through AppleScript (`osascript`). Its scripting can set fonts but
 //! not superscript, so superscript citations use Unicode superscript digits.
@@ -331,26 +333,87 @@ end variantOf
 // Quick Action (Services menu)
 
 pub const QUICK_ACTION_NAME: &str = "Polyref – Insert Citation";
+pub const FORMAT_ACTION_NAME: &str = "Polyref – Format Document";
 
-pub fn quick_action_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_default()
-        .join("Library/Services")
-        .join(format!("{QUICK_ACTION_NAME}.workflow"))
+pub fn quick_action_path(name: &str) -> PathBuf {
+    dirs::home_dir().unwrap_or_default().join("Library/Services").join(format!("{name}.workflow"))
 }
 
-/// Install a Services-menu Quick Action for Pages that runs
-/// `<picker> --pick` and inserts its output at the cursor.
-pub fn install_quick_action(picker: &Path) -> Result<PathBuf> {
-    let wf = quick_action_path();
+/// Install Pages' Services-menu items: *Insert Citation* runs `<app> --pick` and
+/// inserts its output at the cursor; *Format Document* runs `<app> --format-front`.
+pub fn install_quick_action(app: &Path) -> Result<Vec<PathBuf>> {
+    let exe = shell_quote(&app.display().to_string());
+    let paths = vec![
+        install_service(QUICK_ACTION_NAME, &format!("{exe} --pick"), true)?,
+        install_service(FORMAT_ACTION_NAME, &format!("{exe} --format-front"), false)?,
+    ];
+    // Ask the services daemon to pick up the new items.
+    let _ = Command::new("/System/Library/CoreServices/pbs").arg("-update").status();
+    Ok(paths)
+}
+
+fn service_plists(name: &str, command: &str, returns_text: bool) -> (String, String) {
+    let (returns, output) = if returns_text {
+        (SERVICE_RETURNS_TEXT, "com.apple.Automator.text")
+    } else {
+        ("", "com.apple.Automator.nothing")
+    };
+    (
+        SERVICE_INFO_PLIST.replace("{NAME}", &xml_escape(name)).replace("{RETURNS}", returns),
+        WORKFLOW_PLIST.replace("{COMMAND}", &xml_escape(command)).replace("{OUTPUT}", output),
+    )
+}
+
+fn install_service(name: &str, command: &str, returns_text: bool) -> Result<PathBuf> {
+    let wf = quick_action_path(name);
     let contents = wf.join("Contents");
     std::fs::create_dir_all(&contents)?;
-    let command = format!("{} --pick", shell_quote(&picker.display().to_string()));
-    std::fs::write(contents.join("Info.plist"), SERVICE_INFO_PLIST.replace("{NAME}", &xml_escape(QUICK_ACTION_NAME)))?;
-    std::fs::write(contents.join("document.wflow"), WORKFLOW_PLIST.replace("{COMMAND}", &xml_escape(&command)))?;
-    // Ask the services daemon to pick up the new item.
-    let _ = Command::new("/System/Library/CoreServices/pbs").arg("-update").status();
+    let (info, flow) = service_plists(name, command, returns_text);
+    std::fs::write(contents.join("Info.plist"), info)?;
+    std::fs::write(contents.join("document.wflow"), flow)?;
     Ok(wf)
+}
+
+/// The document the user is working in, for the *Format Document* service: Pages'
+/// front document, saved first if it has unsaved edits. If the front document is
+/// itself a formatted copy, its original is used instead.
+pub fn front_document() -> Result<PathBuf> {
+    let p = osascript(&format!(
+        r#"tell application id "{PAGES_ID}"
+    if (count of documents) is 0 then error "No Pages document is open."
+    set d to front document
+    set f to file of d
+    if f is missing value then error "Save this document once (File → Save) before formatting it."
+    if modified of d then save d
+    return POSIX path of (f as alias)
+end tell"#
+    ))?;
+    let p = PathBuf::from(p.trim_end_matches('/'));
+    Ok(original_of(&p).unwrap_or(p))
+}
+
+/// "Thesis (formatted).pages" → "Thesis.pages", when that file exists.
+fn original_of(p: &Path) -> Option<PathBuf> {
+    let name = p.file_name()?.to_str()?;
+    let stem = name.strip_suffix(" (formatted).pages")?;
+    let orig = p.with_file_name(format!("{stem}.pages"));
+    orig.exists().then_some(orig)
+}
+
+/// *Format Document* service: format the document the user is in.
+pub fn format_front_document(lib: &Library) -> Result<Report> {
+    let doc = front_document()?;
+    format_document(lib, &doc, &Options { style_id: lib.style_id(), output: None })
+}
+
+/// Show a macOS notification (best effort).
+pub fn notify(title: &str, message: &str) {
+    let _ = osascript(&format!("display notification {} with title {}", as_str(message), as_str(title)));
+}
+
+/// Show an alert and wait for OK (best effort).
+pub fn alert(title: &str, message: &str) {
+    let _ = osascript(&format!("display alert {} message {} as critical", as_str(title), as_str(message)));
 }
 
 fn shell_quote(s: &str) -> String {
@@ -382,15 +445,13 @@ const SERVICE_INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 				<key>NSApplicationIdentifier</key>
 				<string>com.apple.Pages</string>
 			</dict>
-			<key>NSReturnTypes</key>
-			<array>
-				<string>public.utf8-plain-text</string>
-			</array>
-		</dict>
+{RETURNS}		</dict>
 	</array>
 </dict>
 </plist>
 "#;
+
+const SERVICE_RETURNS_TEXT: &str = "\t\t\t<key>NSReturnTypes</key>\n\t\t\t<array>\n\t\t\t\t<string>public.utf8-plain-text</string>\n\t\t\t</array>\n";
 
 const WORKFLOW_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -585,7 +646,7 @@ const WORKFLOW_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 		<key>inputTypeIdentifier</key>
 		<string>com.apple.Automator.nothing</string>
 		<key>outputTypeIdentifier</key>
-		<string>com.apple.Automator.text</string>
+		<string>{OUTPUT}</string>
 		<key>presentationMode</key>
 		<integer>11</integer>
 		<key>processesInput</key>
@@ -595,7 +656,7 @@ const WORKFLOW_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 		<key>serviceInputTypeIdentifier</key>
 		<string>com.apple.Automator.nothing</string>
 		<key>serviceOutputTypeIdentifier</key>
-		<string>com.apple.Automator.text</string>
+		<string>{OUTPUT}</string>
 		<key>serviceProcessesInput</key>
 		<false/>
 		<key>systemImageName</key>
@@ -635,8 +696,31 @@ mod tests {
     }
 
     #[test]
+    fn formatted_copy_maps_to_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let orig = dir.path().join("Thesis.pages");
+        let copy = dir.path().join("Thesis (formatted).pages");
+        assert_eq!(original_of(&copy), None, "original missing");
+        std::fs::write(&orig, "").unwrap();
+        assert_eq!(original_of(&copy), Some(orig.clone()));
+        assert_eq!(original_of(&orig), None);
+    }
+
+    #[test]
     fn workflow_is_valid_plist() {
-        for p in [WORKFLOW_PLIST.replace("{COMMAND}", "x"), SERVICE_INFO_PLIST.replace("{NAME}", "y")] {
+        let (a, b) = service_plists("n", "x", true);
+        let (c, d) = service_plists("n", "x", false);
+        assert!(a.contains("NSReturnTypes") && !c.contains("NSReturnTypes"));
+        assert!(b.contains("Automator.text") && d.contains("Automator.nothing") && !d.contains("Automator.text"));
+        let dir = tempfile::tempdir().unwrap();
+        for (i, p) in [&a, &b, &c, &d].into_iter().enumerate() {
+            let f = dir.path().join(format!("{i}.plist"));
+            std::fs::write(&f, p).unwrap();
+            let lint = Command::new("/usr/bin/plutil").arg("-lint").arg(&f).output().unwrap();
+            assert!(lint.status.success(), "{}", String::from_utf8_lossy(&lint.stdout));
+        }
+        for p in [a, b, c, d] {
+            assert!(!p.contains('{'), "unfilled template field");
             assert!(p.starts_with("<?xml") && p.trim_end().ends_with("</plist>"));
             assert_eq!(p.matches("<dict>").count(), p.matches("</dict>").count());
             assert_eq!(p.matches("<array>").count(), p.matches("</array>").count());

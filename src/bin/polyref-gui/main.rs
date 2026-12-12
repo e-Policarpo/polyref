@@ -857,28 +857,28 @@ impl App {
                         }
                     });
                     row.col(|ui| {
-                        ui.label(RichText::new(&e.key).monospace());
+                        cell(ui, RichText::new(&e.key).monospace());
                     });
                     row.col(|ui| {
-                        ui.label(e.get("year").unwrap_or(""));
+                        cell(ui, e.get("year").unwrap_or(""));
                     });
                     row.col(|ui| {
                         let more = e.get("author").is_some_and(|a| a.contains(" and "));
-                        ui.label(format!(
+                        cell(ui, format!(
                             "{}{}",
                             e.first_author_family().unwrap_or(""),
                             if more { " et al." } else { "" }
                         ));
                     });
                     row.col(|ui| {
-                        ui.label(venue(e));
+                        cell(ui, venue(e));
                     });
                     row.col(|ui| {
-                        ui.label(e.get("title").unwrap_or("(untitled)"));
+                        cell(ui, e.get("title").unwrap_or("(untitled)"));
                     });
                     row.col(|ui| {
                         if e.file.is_some() {
-                            ui.label("📄");
+                            cell(ui, "📄");
                         }
                     });
                     let r = row.response();
@@ -1340,4 +1340,10 @@ fn install_fallback_font(ctx: &egui::Context) {
         fonts.families.entry(family).or_default().push("unicode-fallback".into());
     }
     ctx.set_fonts(fonts);
+}
+
+/// Text in a table row. Not selectable, so a click on the text reaches the
+/// row (select / double-click to open) instead of starting a text selection.
+fn cell(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.add(egui::Label::new(text).selectable(false))
 }

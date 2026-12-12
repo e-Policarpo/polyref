@@ -323,6 +323,44 @@ impl App {
         }
     }
 
+    fn move_library(&mut self, dir: &Path) {
+        let old = self.lib.path().to_path_buf();
+        match self.lib.move_to(dir, false) {
+            Ok(r) => {
+                if let Err(e) = library::set_configured_path(Some(&r.path)) {
+                    self.log(Level::Error, format!("library moved but could not remember it: {e:#}"));
+                }
+                self.log(Level::Info, format!("library is now {} (previous file kept at {})", r.path.display(), old.display()));
+                if !r.outside.is_empty() {
+                    self.log(Level::Warn, format!(
+                        "{} PDFs live outside {} and will only open on this Mac (copy them in with `polyref library move --copy-pdfs`)",
+                        r.outside.len(), dir.display()));
+                }
+            }
+            Err(e) => self.log(Level::Error, format!("could not move library: {e:#}")),
+        }
+        self.show_log = true;
+    }
+
+    fn switch_library(&mut self, file: &Path) {
+        match Library::open(file).and_then(|l| {
+            library::set_configured_path(Some(l.path()))?;
+            Ok(l)
+        }) {
+            Ok(l) => {
+                self.log(Level::Info, format!("using {} ({} entries)", l.path().display(), l.entries.len()));
+                self.lib = l;
+                self.checked.clear();
+                self.focused = None;
+                self.edit = None;
+            }
+            Err(e) => {
+                self.log(Level::Error, format!("could not open {}: {e:#}", file.display()));
+                self.show_log = true;
+            }
+        }
+    }
+
     fn log(&mut self, level: Level, msg: impl Into<String>) {
         self.log.push((level, msg.into()));
         if self.log.len() > 500 {
@@ -727,11 +765,28 @@ impl App {
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(6.0);
             let p = self.lib.path().to_path_buf();
-            if ui.small_button("Show library file").clicked() {
-                reveal(&p);
-            }
-            ui.label(RichText::new(p.display().to_string()).small().weak())
-                .on_hover_text("Set POLYREF_LIBRARY to use a different file");
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("Show library file").clicked() {
+                    reveal(&p);
+                }
+                if ui
+                    .small_button("Move…")
+                    .on_hover_text("Move the library into a folder (e.g. your paper folder in iCloud Drive). PDFs inside that folder are stored relative to it, so the library works on every device that syncs it.")
+                    .clicked()
+                    && let Some(dir) = rfd::FileDialog::new().set_title("Move library into folder").pick_folder()
+                {
+                    self.move_library(&dir);
+                }
+                if ui
+                    .small_button("Open…")
+                    .on_hover_text("Use another library file on this Mac, e.g. one synced from another device")
+                    .clicked()
+                    && let Some(f) = rfd::FileDialog::new().add_filter("Polyref library", &["json"]).pick_file()
+                {
+                    self.switch_library(&f);
+                }
+            });
+            ui.label(RichText::new(p.display().to_string()).small().weak());
         });
     }
 

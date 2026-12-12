@@ -47,10 +47,7 @@ pub struct StyleInfo {
 }
 
 pub fn user_styles_dir() -> PathBuf {
-    crate::library::default_path()
-        .parent()
-        .map(|p| p.join("styles"))
-        .unwrap_or_else(|| PathBuf::from("styles"))
+    crate::library::data_dir().join("styles")
 }
 
 fn csl_title(xml: &str) -> Option<String> {

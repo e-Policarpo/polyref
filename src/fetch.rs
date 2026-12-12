@@ -54,6 +54,33 @@ impl Fetcher {
         unreachable!()
     }
 
+    /// GET a JSON document (retrying on rate limits). `Ok(None)` for 404.
+    pub(crate) fn get_json(&self, url: &str, query: &[(&str, &str)]) -> Result<Option<Value>> {
+        let resp = self.send_with_retry(|| self.client.get(url).query(query))?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Ok(Some(resp.error_for_status()?.json()?))
+    }
+
+    /// Single-attempt JSON GET for services that rate-limit hard without an API
+    /// key: a 429 is reported as an error instead of waiting.
+    pub(crate) fn get_json_once(&self, url: &str, query: &[(&str, &str)]) -> Result<Option<Value>> {
+        let resp = self.client.get(url).query(query).send()?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            bail!("rate limited");
+        }
+        Ok(Some(resp.error_for_status()?.json()?))
+    }
+
+    /// GET a text document (retrying on rate limits).
+    pub(crate) fn get_text(&self, url: &str, query: &[(&str, &str)]) -> Result<String> {
+        Ok(self.send_with_retry(|| self.client.get(url).query(query))?.error_for_status()?.text()?)
+    }
+
     /// Resolve any registered DOI (Crossref, DataCite, mEDRA...) to CSL-JSON.
     pub fn doi(&self, doi: &str) -> Result<Entry> {
         let resp = self

@@ -198,11 +198,7 @@ struct Prefs {
 }
 
 fn prefs_path() -> PathBuf {
-    crate::library::default_path()
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("update.json")
+    crate::library::data_dir().join("update.json")
 }
 
 fn load_prefs() -> Prefs {

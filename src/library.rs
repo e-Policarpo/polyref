@@ -1,11 +1,21 @@
 //! The on-disk library: a single JSON file.
+//!
+//! PDF paths inside the library's folder are stored relative to it, so a
+//! library kept in a synced folder (iCloud Drive) works on every device that
+//! syncs it. In memory every path is absolute; conversion happens only in
+//! `open` and `save`. Which library a device uses is a per-device setting
+//! (`config.json` in `data_dir()`), never synced.
 
 use crate::entry::Entry;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-const FORMAT_VERSION: u32 = 1;
+/// 2: `file` may be relative to the library's folder.
+const FORMAT_VERSION: u32 = 2;
+
+/// File name of a library moved into a folder of the user's choosing.
+pub const LIBRARY_FILE_NAME: &str = "Polyref Library.json";
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Library {
@@ -25,21 +35,86 @@ fn mtime_of(path: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// `--library` flag, then `$POLYREF_LIBRARY`, then the platform data dir
-/// (`~/Library/Application Support/polyref/library.json` on macOS).
+/// Per-device settings and data (`~/Library/Application Support/polyref` on
+/// macOS): config, update preferences, user CSL styles. Never synced.
+pub fn data_dir() -> PathBuf {
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("polyref")
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Config {
+    /// Library file chosen with `polyref library move/use`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    library: Option<PathBuf>,
+}
+
+fn config_path() -> PathBuf {
+    data_dir().join("config.json")
+}
+
+fn load_config() -> Config {
+    std::fs::read(config_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// The library file chosen on this device, if any.
+pub fn configured_path() -> Option<PathBuf> {
+    load_config().library
+}
+
+/// Remember `path` as this device's library (None = back to the default).
+pub fn set_configured_path(path: Option<&Path>) -> Result<()> {
+    let mut c = load_config();
+    c.library = path.map(Path::to_path_buf);
+    std::fs::create_dir_all(data_dir())?;
+    std::fs::write(config_path(), serde_json::to_string_pretty(&c)? + "\n")?;
+    Ok(())
+}
+
+/// Where the library lives when nothing was configured.
+pub fn builtin_path() -> PathBuf {
+    data_dir().join("library.json")
+}
+
+/// `$POLYREF_LIBRARY`, then the library chosen with `polyref library move/use`,
+/// then `data_dir()/library.json`. (The CLI's `--library` flag overrides all.)
 pub fn default_path() -> PathBuf {
     if let Ok(p) = std::env::var("POLYREF_LIBRARY")
         && !p.is_empty() {
             return PathBuf::from(p);
         }
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("polyref")
-        .join("library.json")
+    configured_path().unwrap_or_else(builtin_path)
+}
+
+/// `path` itself if it is a file (or ends in .json), else `path/Polyref Library.json`.
+pub fn library_file_in(path: &Path) -> PathBuf {
+    if path.is_dir() { path.join(LIBRARY_FILE_NAME) } else { path.to_path_buf() }
+}
+
+/// Where each entry's PDF stands, for `polyref library`.
+#[derive(Debug, Default)]
+pub struct FileStats {
+    /// PDFs inside the library folder (available wherever the folder syncs).
+    pub inside: usize,
+    /// Keys whose PDF lives outside the library folder (this device only).
+    pub outside: Vec<String>,
+    /// Keys whose PDF path does not exist on this device.
+    pub missing: Vec<String>,
+    pub without_pdf: usize,
+}
+
+#[derive(Debug, Default)]
+pub struct MoveReport {
+    pub path: PathBuf,
+    /// PDFs copied into `<dir>/PDFs` (with `copy_pdfs`).
+    pub copied: usize,
+    /// Keys whose PDF stays outside the new folder.
+    pub outside: Vec<String>,
 }
 
 impl Library {
     pub fn open(path: &Path) -> Result<Self> {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let path = path.as_path();
         if !path.exists() {
             return Ok(Self { version: FORMAT_VERSION, path: path.into(), ..Default::default() });
         }
@@ -48,10 +123,17 @@ impl Library {
         let mut lib: Library = serde_json::from_str(&text)
             .with_context(|| format!("parsing library {}", path.display()))?;
         if lib.version > FORMAT_VERSION {
-            bail!("library was written by a newer polyref (format {})", lib.version);
+            bail!("library was written by a newer polyref (format {}); update polyref", lib.version);
         }
         lib.path = path.into();
         lib.mtime = mtime_of(path);
+        let root = lib.root();
+        for e in &mut lib.entries {
+            if let Some(f) = &e.file
+                && f.is_relative() {
+                    e.file = Some(root.join(f));
+                }
+        }
         Ok(lib)
     }
 
@@ -60,13 +142,112 @@ impl Library {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        let roots = self.roots();
+        let mut out = self.clone();
+        out.version = FORMAT_VERSION;
+        for e in &mut out.entries {
+            if let Some(rel) = e.file.as_deref().and_then(|f| relative_to(&roots, f)) {
+                e.file = Some(rel);
+            }
+        }
         let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self)? + "\n")?;
+        std::fs::write(&tmp, serde_json::to_string_pretty(&out)? + "\n")?;
         std::fs::rename(&tmp, &self.path)?;
+        self.version = FORMAT_VERSION;
         self.mtime = mtime_of(&self.path);
         Ok(())
     }
 
+    /// The folder relative PDF paths are resolved against: the library file's folder.
+    pub fn root(&self) -> PathBuf {
+        self.path.parent().map(Path::to_path_buf).unwrap_or_default()
+    }
+
+    /// The root as written and canonicalized (they differ through symlinks,
+    /// e.g. /var vs /private/var).
+    fn roots(&self) -> Vec<PathBuf> {
+        let root = self.root();
+        let mut v = vec![root.clone()];
+        if let Ok(c) = root.canonicalize()
+            && c != root {
+                v.push(c);
+            }
+        v
+    }
+
+    /// Is `p` inside the library folder?
+    pub fn is_inside(&self, p: &Path) -> bool {
+        relative_to(&self.roots(), p).is_some()
+    }
+
+    pub fn file_stats(&self) -> FileStats {
+        let roots = self.roots();
+        let mut s = FileStats::default();
+        for e in &self.entries {
+            match &e.file {
+                None => s.without_pdf += 1,
+                Some(f) if !f.exists() => s.missing.push(e.key.clone()),
+                Some(f) if relative_to(&roots, f).is_some() => s.inside += 1,
+                Some(_) => s.outside.push(e.key.clone()),
+            }
+        }
+        s
+    }
+
+    /// Other copies of the library file in its folder that a sync service made
+    /// on conflicting edits (iCloud: "Polyref Library 2.json").
+    pub fn sync_conflicts(&self) -> Vec<PathBuf> {
+        let Some(stem) = self.path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { return vec![] };
+        let Ok(dir) = std::fs::read_dir(self.root()) else { return vec![] };
+        let mut v: Vec<PathBuf> = dir
+            .flatten()
+            .map(|d| d.path())
+            .filter(|p| p != &self.path)
+            .filter(|p| {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                name.strip_prefix(&stem).and_then(|r| r.strip_suffix(".json")).is_some_and(|mid| {
+                    let mid = mid.trim();
+                    !mid.is_empty() && mid.chars().all(|c| c.is_ascii_digit())
+                })
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Save this library as `<dir>/Polyref Library.json`; PDFs inside `dir`
+    /// are then stored relative to it. With `copy_pdfs`, PDFs from outside
+    /// are copied into `<dir>/PDFs/` first. The old file is left untouched and
+    /// the device setting is not changed (see `set_configured_path`).
+    pub fn move_to(&mut self, dir: &Path, copy_pdfs: bool) -> Result<MoveReport> {
+        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let dir = dir.canonicalize()?;
+        let target = dir.join(LIBRARY_FILE_NAME);
+        if target.exists() {
+            bail!("{} already exists; use it with `polyref library use`", target.display());
+        }
+        let mut moved = self.clone();
+        moved.path = target.clone();
+        let roots = moved.roots();
+        let mut report = MoveReport { path: target, ..Default::default() };
+        for e in &mut moved.entries {
+            let Some(f) = e.file.clone() else { continue };
+            if relative_to(&roots, &f).is_some() || !f.exists() {
+                continue;
+            }
+            if copy_pdfs {
+                let dest = unique_dest(&dir.join("PDFs"), &f)?;
+                std::fs::copy(&f, &dest).with_context(|| format!("copying {}", f.display()))?;
+                e.file = Some(dest);
+                report.copied += 1;
+            } else {
+                report.outside.push(e.key.clone());
+            }
+        }
+        moved.save()?;
+        *self = moved;
+        Ok(report)
+    }
     /// True if another process (e.g. the CLI) wrote the file since we last read/wrote it.
     pub fn changed_on_disk(&self) -> bool {
         mtime_of(&self.path) != self.mtime
@@ -208,6 +389,32 @@ impl Library {
     }
 }
 
+fn relative_to(roots: &[PathBuf], p: &Path) -> Option<PathBuf> {
+    let canon = p.canonicalize().ok();
+    roots.iter().find_map(|r| {
+        p.strip_prefix(r)
+            .ok()
+            .or_else(|| canon.as_deref().and_then(|c| c.strip_prefix(r).ok()))
+            .filter(|rel| !rel.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+    })
+}
+
+/// `dir/<name>`, or `dir/<stem> (2).<ext>`... if taken.
+fn unique_dest(dir: &Path, src: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let name = src.file_name().context("PDF path has no file name")?;
+    let mut dest = dir.join(name);
+    let stem = src.file_stem().unwrap_or(name).to_string_lossy().into_owned();
+    let ext = src.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let mut n = 2;
+    while dest.exists() {
+        dest = dir.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    Ok(dest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +447,81 @@ mod tests {
         assert_eq!(lib.entries.len(), 2);
         assert!(lib.find_duplicate(&entry("x", "10.1/A")).is_some());
         assert!(lib.find_duplicate(&entry("x", "10.1/c")).is_none());
+    }
+
+    #[test]
+    fn relative_pdf_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Artigos");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let inside = root.join("sub/Geim 2007.pdf");
+        let outside = dir.path().join("elsewhere.pdf");
+        std::fs::write(&inside, b"%PDF").unwrap();
+        std::fs::write(&outside, b"%PDF").unwrap();
+
+        let path = root.join(LIBRARY_FILE_NAME);
+        let mut lib = Library::open(&path).unwrap();
+        let mut a = entry("a", "10.1/a");
+        a.file = Some(inside.canonicalize().unwrap()); // as `attach` stores it
+        let mut b = entry("b", "10.1/b");
+        b.file = Some(outside.clone());
+        lib.insert(a);
+        lib.insert(b);
+        lib.save().unwrap();
+
+        // On disk: relative inside the folder, absolute outside.
+        let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(raw["version"], 2);
+        assert_eq!(raw["entries"][0]["file"], "sub/Geim 2007.pdf");
+        assert_eq!(raw["entries"][1]["file"], outside.to_str().unwrap());
+
+        // In memory after reopening: absolute again; the folder can move (sync).
+        let moved = dir.path().join("Other device");
+        std::fs::rename(&root, &moved).unwrap();
+        let lib = Library::open(&moved.join(LIBRARY_FILE_NAME)).unwrap();
+        let f = lib.get("a").unwrap().file.clone().unwrap();
+        assert_eq!(f, moved.join("sub/Geim 2007.pdf"));
+        assert!(f.exists());
+        let st = lib.file_stats();
+        assert_eq!((st.inside, st.outside.as_slice()), (1, ["b".to_string()].as_slice()));
+    }
+
+    #[test]
+    fn move_and_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("paper.pdf");
+        std::fs::write(&pdf, b"%PDF").unwrap();
+        let mut lib = Library::open(&dir.path().join("old/library.json")).unwrap();
+        let mut a = entry("a", "10.1/a");
+        a.file = Some(pdf.clone());
+        lib.insert(a);
+        lib.save().unwrap();
+
+        let target = dir.path().join("Synced");
+        let mut kept = lib.clone();
+        let r = kept.move_to(&target, false).unwrap();
+        assert_eq!(r.outside, ["a"]);
+        assert!(kept.move_to(&target, false).is_err(), "refuses to overwrite");
+
+        let r = lib.move_to(&dir.path().join("Synced2"), true).unwrap();
+        assert_eq!(r.copied, 1);
+        assert_eq!(lib.file_stats().inside, 1);
+        assert!(pdf.exists(), "original PDF stays");
+        assert!(dir.path().join("old/library.json").exists(), "old library stays");
+        let raw = std::fs::read_to_string(&r.path).unwrap();
+        assert!(raw.contains("\"PDFs/paper.pdf\""));
+    }
+
+    #[test]
+    fn conflict_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(&dir.path().join(LIBRARY_FILE_NAME)).unwrap();
+        lib.save().unwrap();
+        for n in ["Polyref Library 2.json", "Polyref Library 3.json", "Polyref Library notes.json", "other.json"] {
+            std::fs::write(dir.path().join(n), "{}").unwrap();
+        }
+        let c: Vec<String> = lib.sync_conflicts().iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(c, ["Polyref Library 2.json", "Polyref Library 3.json"]);
     }
 
     #[test]

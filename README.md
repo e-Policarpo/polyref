@@ -144,6 +144,17 @@ polyref rekey ando2013topological ando2013
 polyref remove ando2013           # alias: rm
 polyref path                      # where the library lives
 
+# Published versions of arXiv preprints
+polyref published 1809.07926 ando2013topological   # arXiv ids or library keys
+polyref published --all                  # every arXiv-only entry in the library
+polyref published --all --update         # replace them with the journal version
+
+# Where the library lives (see Library below)
+polyref library                          # location, PDFs inside/outside, sync conflicts
+polyref library move ~/Documents/Doutorado/Artigos
+polyref library use "~/Documents/…/Polyref Library.json"   # on another Mac
+polyref library reset
+
 # Citations
 polyref styles "phys rev"         # find a style or journal
 polyref style "journal:Nano Letters"   # set the library's style
@@ -176,7 +187,29 @@ The PDF's path is stored with the entry and exported as the `file` field.
 ## Library
 
 A single JSON file. Location, in order of precedence: `--library FILE`,
-`$POLYREF_LIBRARY`, or `~/Library/Application Support/polyref/library.json` (macOS).
+`$POLYREF_LIBRARY`, the library chosen with `polyref library move/use` (or the
+app's **Move…** / **Open…** buttons), or `~/Library/Application Support/polyref/library.json`
+(macOS). The choice is per device (`config.json` next to the built-in library).
+
+PDF paths inside the library's folder are stored relative to it. Move the library
+into a folder that syncs — e.g. your paper folder in iCloud Drive — and it works on
+every device that syncs the folder: `polyref library move <dir>` writes
+`<dir>/Polyref Library.json` and leaves the old file in place. PDFs outside the
+folder keep absolute paths and only open on the device that has them
+(`--copy-pdfs` copies them into `<dir>/PDFs`). If two devices edit the library at
+once, iCloud keeps both as `Polyref Library 2.json`; `polyref library` lists such
+copies.
+
+## Published versions of arXiv preprints
+
+`polyref published` asks, in order of trust: the arXiv record (DOI/journal reference
+added by the authors), DataCite's link for `10.48550/arXiv.<id>`, OpenAlex, Semantic
+Scholar (skipped when it rate-limits), and a strict Crossref title + first-author
+search (catches conference papers never updated on arXiv). A match is *high*
+confidence when the authors stated it or two sources agree, *medium* otherwise.
+`--update` applies high-confidence matches (`--force` adds medium ones), keeping the
+key, tags and PDF and recording the arXiv id as `eprint`. Venues without DOIs
+(NeurIPS, ICLR, JMLR) are reported with their landing page.
 
 Citation keys are `firstauthorYEARfirstword` (ASCII-folded, e.g. `muller2021quantum`),
 with `a`, `b`, … appended on collisions. Adding a work already in the library

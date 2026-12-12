@@ -120,6 +120,28 @@ enum Command {
     },
     /// Print the library file location
     Path,
+    /// Show or change where the library lives (e.g. a folder in iCloud Drive)
+    Library {
+        #[command(subcommand)]
+        command: Option<LibraryCommand>,
+    },
+}
+
+#[derive(Subcommand)]
+enum LibraryCommand {
+    /// Move the library into a folder and use it from now on. PDFs inside
+    /// that folder are stored relative to it, so the library works on every
+    /// device that syncs the folder. The old library file is kept as is.
+    Move {
+        dir: PathBuf,
+        /// Copy PDFs that live outside the folder into <DIR>/PDFs
+        #[arg(long)]
+        copy_pdfs: bool,
+    },
+    /// Use an existing library (file, or folder containing "Polyref Library.json") on this device
+    Use { path: PathBuf },
+    /// Go back to this device's built-in library
+    Reset,
 }
 
 #[derive(Subcommand)]
@@ -336,6 +358,7 @@ fn run() -> Result<()> {
             }
         },
         Command::Path => println!("{}", lib.path().display()),
+        Command::Library { command } => library_cmd(&mut lib, command)?,
     }
     Ok(())
 }
@@ -375,6 +398,74 @@ fn add(lib: &mut Library, inputs: &[String], tags: &[String], key: Option<String
     }
     if failures > 0 {
         bail!("{failures} of {} inputs failed", inputs.len());
+    }
+    Ok(())
+}
+
+/// "a, b, c and 12 more"
+fn key_list(keys: &[String]) -> String {
+    const MAX: usize = 8;
+    let head = keys.iter().take(MAX).cloned().collect::<Vec<_>>().join(", ");
+    if keys.len() > MAX { format!("{head} and {} more", keys.len() - MAX) } else { head }
+}
+
+fn library_cmd(lib: &mut Library, command: Option<LibraryCommand>) -> Result<()> {
+    let env_override = std::env::var("POLYREF_LIBRARY").is_ok_and(|p| !p.is_empty());
+    let remember = |p: Option<&std::path::Path>| -> Result<()> {
+        library::set_configured_path(p)?;
+        if env_override {
+            eprintln!("note: POLYREF_LIBRARY is set and takes precedence over this setting");
+        }
+        Ok(())
+    };
+    match command {
+        None => {
+            println!("{}", lib.path().display());
+            let st = lib.file_stats();
+            println!("{} entries: {} PDFs in the library folder, {} elsewhere on this device, {} missing, {} without PDF",
+                lib.entries.len(), st.inside, st.outside.len(), st.missing.len(), st.without_pdf);
+            if !st.outside.is_empty() {
+                println!("outside the folder (only on this device): {}", key_list(&st.outside));
+            }
+            if !st.missing.is_empty() {
+                println!("missing on this device: {}", key_list(&st.missing));
+            }
+            let conflicts = lib.sync_conflicts();
+            if !conflicts.is_empty() {
+                println!("sync conflict copies next to the library (merge or delete them):");
+                for c in conflicts {
+                    println!("  {}", c.display());
+                }
+            }
+        }
+        Some(LibraryCommand::Move { dir, copy_pdfs }) => {
+            let old = lib.path().to_path_buf();
+            let r = lib.move_to(&dir, copy_pdfs)?;
+            remember(Some(&r.path))?;
+            println!("library is now {}", r.path.display());
+            println!("previous file left in place: {}", old.display());
+            if r.copied > 0 {
+                println!("copied {} PDFs into {}", r.copied, dir.join("PDFs").display());
+            }
+            if !r.outside.is_empty() {
+                println!("{} PDFs stay outside the folder and will only open on this device (use --copy-pdfs to copy them in): {}",
+                    r.outside.len(), key_list(&r.outside));
+            }
+        }
+        Some(LibraryCommand::Use { path }) => {
+            let file = library::library_file_in(&path);
+            if !file.is_file() {
+                bail!("no library at {}", file.display());
+            }
+            let file = file.canonicalize()?;
+            let l = Library::open(&file)?;
+            remember(Some(&file))?;
+            println!("using {} ({} entries)", file.display(), l.entries.len());
+        }
+        Some(LibraryCommand::Reset) => {
+            remember(None)?;
+            println!("using {}", library::builtin_path().display());
+        }
     }
     Ok(())
 }

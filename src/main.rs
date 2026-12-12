@@ -75,6 +75,20 @@ enum Command {
         #[arg(required = true)]
         pdfs: Vec<PathBuf>,
     },
+    /// Find the journal/conference version (with DOI) of arXiv preprints
+    Published {
+        /// arXiv ids/URLs or citation keys of arXiv entries in the library
+        inputs: Vec<String>,
+        /// Check every arXiv-only entry in the library
+        #[arg(long, conflicts_with = "inputs")]
+        all: bool,
+        /// Replace library entries with their published version (keeps key, tags and PDF)
+        #[arg(long)]
+        update: bool,
+        /// With --update: also apply medium-confidence matches (one source only)
+        #[arg(long, requires = "update")]
+        force: bool,
+    },
     /// List citation styles (journals, built-in, bundled, your own .csl files)
     Styles {
         /// Only styles whose name or id contains this text
@@ -246,6 +260,7 @@ fn run() -> Result<()> {
                 }
             }
         }
+        Command::Published { inputs, all, update, force } => published(&mut lib, &inputs, all, update, force)?,
         Command::Styles { query, builtin_ids } => {
             let cat = polyref::cite::catalog();
             if builtin_ids {
@@ -360,6 +375,116 @@ fn add(lib: &mut Library, inputs: &[String], tags: &[String], key: Option<String
     }
     if failures > 0 {
         bail!("{failures} of {} inputs failed", inputs.len());
+    }
+    Ok(())
+}
+
+fn published(lib: &mut Library, inputs: &[String], all: bool, update: bool, force: bool) -> Result<()> {
+    use polyref::ident::{self, Identifier};
+    use polyref::published::{self as pubs, Confidence};
+
+    // (arXiv id, library key if it came from the library)
+    let mut todo: Vec<(String, Option<String>)> = vec![];
+    if all {
+        for e in lib.filter(None, &[]) {
+            if let Some(id) = pubs::arxiv_id_of(e) {
+                todo.push((id, Some(e.key.clone())));
+            }
+        }
+        if todo.is_empty() {
+            eprintln!("no arXiv-only entries in the library");
+        }
+    } else if inputs.is_empty() {
+        bail!("give arXiv ids or citation keys, or --all");
+    }
+    for input in inputs {
+        if let Some(e) = lib.get(input) {
+            let id = pubs::arxiv_id_of(e).with_context(|| format!("{input} is not an arXiv preprint entry"))?;
+            todo.push((id, Some(e.key.clone())));
+        } else {
+            match ident::detect(input) {
+                Ok(Identifier::Arxiv(id)) => {
+                    let key = lib.filter(None, &[]).into_iter()
+                        .find(|e| pubs::arxiv_id_of(e).as_deref() == Some(&id))
+                        .map(|e| e.key.clone());
+                    todo.push((id, key));
+                }
+                _ => bail!("{input:?} is neither an arXiv id nor a library key"),
+            }
+        }
+    }
+
+    let fetcher = fetch::Fetcher::new()?;
+    let mut updated = 0;
+    for (i, (id, key)) in todo.iter().enumerate() {
+        if i > 0 {
+            println!();
+        }
+        let label = key.as_deref().map(|k| format!("{k} (arXiv:{id})")).unwrap_or(format!("arXiv:{id}"));
+        let report = match pubs::find_published(&fetcher, id) {
+            Ok(r) => r,
+            Err(e) => {
+                println!("{label}: {e:#}");
+                continue;
+            }
+        };
+        println!("{label}: {}", report.title.as_deref().unwrap_or("?"));
+        match &report.published {
+            None => {
+                println!("  no published version found");
+                if let Some(j) = &report.journal_ref {
+                    println!("  arXiv journal reference (no DOI): {j}");
+                }
+            }
+            Some(p) => {
+                let conf = match p.confidence { Confidence::High => "high", Confidence::Medium => "medium" };
+                println!("  published: {}{}", p.venue.as_deref().unwrap_or("(venue unknown)"),
+                    p.year.as_deref().map(|y| format!(" ({y})")).unwrap_or_default());
+                match &p.doi {
+                    Some(d) => println!("  DOI:       {d}"),
+                    None => println!("  DOI:       none found (many CS venues issue none)"),
+                }
+                if let Some(l) = p.link() {
+                    println!("  link:      {l}");
+                }
+                println!("  found by:  {} — confidence {conf}",
+                    p.sources.iter().map(|s| s.label()).collect::<Vec<_>>().join(", "));
+                if let (Some(a), Some(b)) = (&report.title, &p.title)
+                    && pubs::title_similarity(a, b) < 0.9 {
+                        println!("  title:     {b}  (differs from preprint)");
+                    }
+                if let Some(j) = &report.journal_ref {
+                    println!("  arXiv ref: {j}");
+                }
+            }
+        }
+        for a in &report.alternatives {
+            println!("  also:      {} {} [{}]", a.link().unwrap_or_default(), a.venue.as_deref().unwrap_or(""),
+                a.sources.iter().map(|s| s.label()).collect::<Vec<_>>().join(", "));
+        }
+        for n in &report.notes {
+            println!("  note:      {n}");
+        }
+
+        if update && let (Some(key), Some(p)) = (key, &report.published) {
+            let Some(doi) = &p.doi else {
+                println!("  not updated: no DOI to fetch metadata from");
+                continue;
+            };
+            if p.confidence != Confidence::High && !force {
+                println!("  not updated: medium confidence; check the link, then rerun with --update --force");
+                continue;
+            }
+            let old = lib.get(key).context("entry vanished")?.clone();
+            let new = pubs::upgrade_entry(&old, fetcher.doi(doi)?, id);
+            lib.replace(key, new)?;
+            lib.save()?;
+            updated += 1;
+            println!("  updated {key} → {doi}");
+        }
+    }
+    if update {
+        eprintln!("{updated} entr{} updated", if updated == 1 { "y" } else { "ies" });
     }
     Ok(())
 }

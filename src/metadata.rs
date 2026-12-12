@@ -24,7 +24,7 @@ pub fn clean_text(s: &str) -> String {
 }
 
 /// A JSON value as a string: strings, numbers, or the first element of an array.
-fn as_text(v: &Value) -> Option<String> {
+pub(crate) fn as_text(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(clean_text(s)).filter(|s| !s.is_empty()),
         Value::Number(n) => Some(n.to_string()),
@@ -246,7 +246,7 @@ pub fn from_google_books(info: &Value, isbn: &str) -> Entry {
     new_entry("book", f)
 }
 
-fn words(s: &str) -> Vec<String> {
+pub(crate) fn words(s: &str) -> Vec<String> {
     deunicode::deunicode(&clean_text(s))
         .to_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric())
